@@ -1,0 +1,6 @@
+/target
+/dist
+*.sarif
+*.html
+.DS_Store
+*.swp

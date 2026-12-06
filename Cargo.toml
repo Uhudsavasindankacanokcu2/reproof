@@ -1,0 +1,17 @@
+[package]
+name = "reproof"
+version = "1.0.0"
+edition = "2021"
+description = "Zero-dependency binary supply-chain diff and hardening verifier for ELF, Mach-O, and PE binaries"
+license = "MIT"
+repository = "https://github.com/Uhudsavasindankacanokcu2/reproof"
+keywords = ["security", "binary", "elf", "macho", "pe"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
