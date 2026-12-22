@@ -1,0 +1,235 @@
+use crate::diff::{DiffReport, Severity};
+use crate::format::BinaryReport;
+
+pub fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn fmt_opt_bool(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "yes",
+        Some(false) => "NO",
+        None => "n/a",
+    }
+}
+
+pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("file:     {path}\n"));
+    s.push_str(&format!(
+        "format:   {} ({}, {}-bit, {})\n",
+        r.format, r.arch, r.bits, r.endian
+    ));
+    s.push_str(&format!("size:     {} bytes\n", r.size));
+    s.push_str(&format!("sha256:   {}\n", r.sha256));
+    s.push_str(&format!(
+        "harden:   pie={} nx={} canary={} relro={} signed={} runtime={} cfg={}\n",
+        fmt_opt_bool(r.hardening.pie),
+        fmt_opt_bool(r.hardening.nx),
+        fmt_opt_bool(r.hardening.stack_canary),
+        r.hardening.relro.as_deref().unwrap_or("n/a"),
+        fmt_opt_bool(r.hardening.code_signed),
+        fmt_opt_bool(r.hardening.hardened_runtime),
+        fmt_opt_bool(r.hardening.cfg),
+    ));
+    if !r.hardening.rwx_sections.is_empty() {
+        s.push_str(&format!(
+            "rwx:      {}\n",
+            r.hardening.rwx_sections.join(", ")
+        ));
+    }
+    s.push_str(&format!(
+        "counts:   {} sections, {} libs, {} imports, {} exports, {} urls\n",
+        r.sections.len(),
+        r.libraries.len(),
+        r.imports.len(),
+        r.exports.len(),
+        r.strings.urls.len()
+    ));
+    if !r.sections.is_empty() {
+        s.push_str("\nSECTION                    SIZE  ENTROPY  FLAGS  SHA256\n");
+        for sec in r.sections.iter().take(24) {
+            let flags = format!(
+                "{}{}",
+                if sec.writable { "W" } else { "-" },
+                if sec.executable { "X" } else { "-" }
+            );
+            s.push_str(&format!(
+                "{:<24} {:>7}  {:>7.2}  {:<5}  {}\n",
+                &sec.name[..sec.name.len().min(24)],
+                sec.size,
+                sec.entropy,
+                flags,
+                &sec.sha256[..16]
+            ));
+        }
+    }
+    s
+}
+
+pub fn render_inspect_json(path: &str, r: &BinaryReport) -> String {
+    let libs: Vec<String> = r.libraries.iter().map(|x| json_escape(x)).collect();
+    format!(
+        "{{\"path\":{},\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"sections\":{},\"imports\":{},\"exports\":{},\"libraries\":[{}]}}\n",
+        json_escape(path),
+        json_escape(&r.format),
+        json_escape(&r.arch),
+        r.bits,
+        json_escape(&r.endian),
+        r.size,
+        json_escape(&r.sha256),
+        r.sections.len(),
+        r.imports.len(),
+        r.exports.len(),
+        libs.join(",")
+    )
+}
+
+pub fn render_diff_table(d: &DiffReport) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("reproof diff  [{}]\n", d.max_severity.as_str()));
+    s.push_str(&format!(
+        "  old: {} ({} bytes, {})\n",
+        d.old_path,
+        d.old_size,
+        &d.old_sha256[..16]
+    ));
+    s.push_str(&format!(
+        "  new: {} ({} bytes, {})\n",
+        d.new_path,
+        d.new_size,
+        &d.new_sha256[..16]
+    ));
+    s.push_str(&format!("  fmt: {} / {}\n\n", d.format, d.arch));
+
+    if d.findings.is_empty() {
+        s.push_str("no supply-chain or hardening regressions detected.\n");
+        return s;
+    }
+
+    for f in &d.findings {
+        s.push_str(&format!(
+            "  [{:<8}] {:<30} {}\n",
+            f.severity.as_str(),
+            f.rule_id,
+            f.message
+        ));
+    }
+    s.push_str(&format!(
+        "\nsummary: {} finding(s), +{} / -{} libs, +{} / -{} imports, +{} urls, +{} ips\n",
+        d.findings.len(),
+        d.added_libraries.len(),
+        d.removed_libraries.len(),
+        d.added_imports.len(),
+        d.removed_imports.len(),
+        d.added_urls.len(),
+        d.added_ips.len()
+    ));
+    s
+}
+
+pub fn render_diff_json(d: &DiffReport) -> String {
+    let findings: Vec<String> = d
+        .findings
+        .iter()
+        .map(|f| {
+            format!(
+                "{{\"rule_id\":{},\"severity\":{},\"message\":{},\"detail\":{}}}",
+                json_escape(&f.rule_id),
+                json_escape(f.severity.as_str()),
+                json_escape(&f.message),
+                json_escape(&f.detail)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"old_path\":{},\"new_path\":{},\"old_sha256\":{},\"new_sha256\":{},\"format\":{},\"arch\":{},\"risk\":{},\"findings\":[{}]}}\n",
+        json_escape(&d.old_path),
+        json_escape(&d.new_path),
+        json_escape(&d.old_sha256),
+        json_escape(&d.new_sha256),
+        json_escape(&d.format),
+        json_escape(&d.arch),
+        json_escape(d.max_severity.as_str()),
+        findings.join(",")
+    )
+}
+
+pub fn render_diff_sarif(d: &DiffReport) -> String {
+    let results: Vec<String> = d
+        .findings
+        .iter()
+        .map(|f| {
+            format!(
+                "{{\"ruleId\":{},\"level\":{},\"message\":{{\"text\":{}}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":{}}}}}}}]}}",
+                json_escape(&f.rule_id),
+                json_escape(f.severity.sarif_level()),
+                json_escape(&format!("{}: {}", f.message, f.detail)),
+                json_escape(&d.new_path)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"reproof\",\"version\":\"1.0.0\"}}}},\"results\":[{}]}}]\n}}\n",
+        results.join(",")
+    )
+}
+
+pub fn render_diff_html(d: &DiffReport) -> String {
+    let badge_color = match d.max_severity {
+        Severity::Critical | Severity::High => "#f85149",
+        Severity::Medium => "#d29922",
+        Severity::Low => "#58a6ff",
+        Severity::Pass => "#3fb950",
+    };
+    let mut rows = String::new();
+    for f in &d.findings {
+        let color = match f.severity {
+            Severity::Critical | Severity::High => "#f85149",
+            Severity::Medium => "#d29922",
+            Severity::Low => "#58a6ff",
+            Severity::Pass => "#3fb950",
+        };
+        rows.push_str(&format!(
+            "<tr><td><span style=\"color:{color};font-weight:700\">{}</span></td><td>{}</td><td>{}</td><td style=\"color:#8b949e\">{}</td></tr>\n",
+            html_escape(f.severity.as_str()),
+            html_escape(&f.rule_id),
+            html_escape(&f.message),
+            html_escape(&f.detail)
+        ));
+    }
+    if rows.is_empty() {
+        rows.push_str(
+            "<tr><td colspan=\"4\" style=\"color:#3fb950\">no regressions detected</td></tr>",
+        );
+    }
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>reproof diff</title><style>body{{background:#0d1117;color:#e6edf3;font-family:ui-monospace,Menlo,monospace;margin:24px;font-size:13px}}table{{width:100%;border-collapse:collapse;background:#161b22;border:1px solid #30363d}}th,td{{padding:9px 12px;border-bottom:1px solid #21262d;text-align:left}}th{{color:#8b949e;font-size:11px;text-transform:uppercase}}</style></head><body><h1>reproof diff <span style=\"color:{badge_color}\">[{}]</span></h1><p style=\"color:#8b949e\">old: {} ({}) &rarr; new: {} ({})</p><table><thead><tr><th>Severity</th><th>Rule</th><th>Finding</th><th>Detail</th></tr></thead><tbody>{rows}</tbody></table></body></html>\n",
+        html_escape(d.max_severity.as_str()),
+        html_escape(&d.old_path),
+        html_escape(&d.old_sha256[..16]),
+        html_escape(&d.new_path),
+        html_escape(&d.new_sha256[..16]),
+    )
+}
