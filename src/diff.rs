@@ -274,6 +274,46 @@ pub fn compare(
         }
     }
 
+    if let (Some(oc), Some(nc)) = (&old.compiler, &new.compiler) {
+        if oc != nc
+            && crate::format::gobuild::compare_compiler_version(nc, oc) == std::cmp::Ordering::Less
+        {
+            findings.push(Finding {
+                rule_id: "toolchain/compiler-downgraded".to_string(),
+                severity: Severity::Medium,
+                message: format!("Compiler version downgraded: {oc} -> {nc}"),
+                detail: "downgrading Go/rustc toolchain may reintroduce fixed runtime bugs"
+                    .to_string(),
+            });
+        }
+    }
+
+    for (mod_name, new_ver) in &new.go_deps {
+        match old.go_deps.get(mod_name) {
+            None => {
+                if !old.go_deps.is_empty() {
+                    findings.push(Finding {
+                        rule_id: "deps/go-module-added".to_string(),
+                        severity: Severity::Low,
+                        message: format!("New embedded Go module: {mod_name}@{new_ver}"),
+                        detail: "extracted from Go buildinfo section".to_string(),
+                    });
+                }
+            }
+            Some(old_ver) if old_ver != new_ver => {
+                findings.push(Finding {
+                    rule_id: "deps/go-module-changed".to_string(),
+                    severity: Severity::Low,
+                    message: format!(
+                        "Embedded Go module changed: {mod_name} {old_ver} -> {new_ver}"
+                    ),
+                    detail: "extracted from Go buildinfo section".to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+
     for asym in &new.fat_asymmetry {
         if !old.fat_asymmetry.contains(asym) {
             findings.push(Finding {

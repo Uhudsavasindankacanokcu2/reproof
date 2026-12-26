@@ -367,6 +367,8 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         min_os: None,
         symbol_versions,
         max_glibc,
+        compiler: None,
+        go_deps: std::collections::BTreeMap::new(),
         init_array_count,
         ifunc_count,
         overlay_bytes: 0,

@@ -417,6 +417,8 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
         min_os,
         symbol_versions: BTreeSet::new(),
         max_glibc: None,
+        compiler: None,
+        go_deps: std::collections::BTreeMap::new(),
         init_array_count: 0,
         ifunc_count: 0,
         overlay_bytes: 0,

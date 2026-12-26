@@ -252,8 +252,14 @@ pub fn to_baseline_json(r: &BinaryReport) -> String {
         })
         .collect();
 
+    let go_deps_json: Vec<String> = r
+        .go_deps
+        .iter()
+        .map(|(k, v)| format!("{}:{}", json_escape(k), json_escape(v)))
+        .collect();
+
     format!(
-        "{{\"schema\":\"reproof-baseline/v1\",\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"slices\":{},\"fat_asymmetry\":{},\"interp\":{},\"build_id\":{},\"uuid\":{},\"min_os\":{},\"symbol_versions\":{},\"max_glibc\":{},\"init_array_count\":{},\"ifunc_count\":{},\"overlay_bytes\":{},\"packers\":{},\"pdb_path\":{},\"hardening\":{{\"pie\":{},\"nx\":{},\"relro\":{},\"stack_canary\":{},\"fortify\":{},\"cfi\":{},\"code_signed\":{},\"adhoc_signed\":{},\"hardened_runtime\":{},\"signing_id\":{},\"team_id\":{},\"pe_signer\":{},\"entitlements\":{},\"cfg\":{},\"high_entropy_va\":{},\"rwx_sections\":{}}},\"libraries\":{},\"rpaths\":{},\"imports\":{},\"exports\":{},\"sections\":[{}],\"strings\":{{\"urls\":{},\"ips\":{},\"suspicious\":{}}}}}\n",
+        "{{\"schema\":\"reproof-baseline/v1\",\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"slices\":{},\"fat_asymmetry\":{},\"interp\":{},\"build_id\":{},\"uuid\":{},\"min_os\":{},\"symbol_versions\":{},\"max_glibc\":{},\"compiler\":{},\"go_deps\":{{{}}},\"init_array_count\":{},\"ifunc_count\":{},\"overlay_bytes\":{},\"packers\":{},\"pdb_path\":{},\"hardening\":{{\"pie\":{},\"nx\":{},\"relro\":{},\"stack_canary\":{},\"fortify\":{},\"cfi\":{},\"code_signed\":{},\"adhoc_signed\":{},\"hardened_runtime\":{},\"signing_id\":{},\"team_id\":{},\"pe_signer\":{},\"entitlements\":{},\"cfg\":{},\"high_entropy_va\":{},\"rwx_sections\":{}}},\"libraries\":{},\"rpaths\":{},\"imports\":{},\"exports\":{},\"sections\":[{}],\"strings\":{{\"urls\":{},\"ips\":{},\"suspicious\":{}}}}}\n",
         json_escape(&r.format),
         json_escape(&r.arch),
         r.bits,
@@ -268,6 +274,8 @@ pub fn to_baseline_json(r: &BinaryReport) -> String {
         fmt_opt_str(&r.min_os),
         fmt_str_iter(r.symbol_versions.iter()),
         fmt_opt_str(&r.max_glibc),
+        fmt_opt_str(&r.compiler),
+        go_deps_json.join(","),
         r.init_array_count,
         r.ifunc_count,
         r.overlay_bytes,
@@ -404,6 +412,18 @@ pub fn from_baseline_json(raw: &str) -> Result<BinaryReport, String> {
         min_os: get_opt_str(root, "min_os"),
         symbol_versions: get_set(root, "symbol_versions"),
         max_glibc: get_opt_str(root, "max_glibc"),
+        compiler: get_opt_str(root, "compiler"),
+        go_deps: {
+            let mut m = BTreeMap::new();
+            if let Some(obj) = root.get("go_deps").and_then(|v| v.as_obj()) {
+                for (k, v) in obj {
+                    if let Some(vs) = v.as_str() {
+                        m.insert(k.clone(), vs.to_string());
+                    }
+                }
+            }
+            m
+        },
         init_array_count: root
             .get("init_array_count")
             .and_then(|v| v.as_u64())

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.0] - 2026-12-26
+
+- **Go BuildInfo & toolchain extraction (`src/format/gobuild.rs`):** parses `\xff Go buildinf:` Go 1.18+ inline metadata (and `rustc` version markers) straight from compiled binaries without external tools.
+- **Toolchain & module diff rules:** adds `toolchain/compiler-downgraded`, `deps/go-module-added`, and `deps/go-module-changed` so release diffs surface silent compiler downgrades or dependency swaps inside Go binaries.
+- **Real self-binary CI test:** adds `inspect_own_compiled_binary()` parsing `std::env::current_exe()` on Linux ELF64, macOS Mach-O 64, and Windows PE32+ runners.
+
 ## [1.2.0] - 2026-12-26
 
 - **Mach-O deep metadata & stripped imports:** parses `LC_UUID`, `LC_BUILD_VERSION` (minOS/SDK), and `LC_DYLD_CHAINED_FIXUPS` imports on modern stripped macOS arm64 binaries.

@@ -58,6 +58,12 @@ pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
     if let Some(glibc) = &r.max_glibc {
         s.push_str(&format!("glibc:    {glibc}\n"));
     }
+    if let Some(comp) = &r.compiler {
+        s.push_str(&format!("compiler: {comp}\n"));
+    }
+    if !r.go_deps.is_empty() {
+        s.push_str(&format!("go-deps:  {} module(s)\n", r.go_deps.len()));
+    }
     if let Some(ip) = &r.interp {
         s.push_str(&format!("interp:   {ip}\n"));
     }
@@ -153,7 +159,7 @@ pub fn render_inspect_json(path: &str, r: &BinaryReport) -> String {
     let packers: Vec<String> = r.packers.iter().map(|x| json_escape(x)).collect();
     let asym: Vec<String> = r.fat_asymmetry.iter().map(|x| json_escape(x)).collect();
     format!(
-        "{{\"path\":{},\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"uuid\":{},\"min_os\":{},\"max_glibc\":{},\"pe_signer\":{},\"ifunc_count\":{},\"init_array_count\":{},\"overlay_bytes\":{},\"packers\":[{}],\"fat_asymmetry\":[{}],\"team_id\":{},\"signing_id\":{},\"entitlements\":[{}],\"sections\":{},\"imports\":{},\"exports\":{},\"libraries\":[{}]}}\n",
+        "{{\"path\":{},\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"uuid\":{},\"min_os\":{},\"max_glibc\":{},\"compiler\":{},\"go_deps_count\":{},\"pe_signer\":{},\"ifunc_count\":{},\"init_array_count\":{},\"overlay_bytes\":{},\"packers\":[{}],\"fat_asymmetry\":[{}],\"team_id\":{},\"signing_id\":{},\"entitlements\":[{}],\"sections\":{},\"imports\":{},\"exports\":{},\"libraries\":[{}]}}\n",
         json_escape(path),
         json_escape(&r.format),
         json_escape(&r.arch),
@@ -173,6 +179,11 @@ pub fn render_inspect_json(path: &str, r: &BinaryReport) -> String {
             .as_deref()
             .map(json_escape)
             .unwrap_or_else(|| "null".to_string()),
+        r.compiler
+            .as_deref()
+            .map(json_escape)
+            .unwrap_or_else(|| "null".to_string()),
+        r.go_deps.len(),
         r.hardening
             .pe_signer
             .as_deref()
@@ -380,7 +391,7 @@ pub fn render_diff_sarif(d: &DiffReport) -> String {
         })
         .collect();
     format!(
-        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"reproof\",\"version\":\"1.2.0\"}}}},\"results\":[{}]}}]\n}}\n",
+        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"reproof\",\"version\":\"1.3.0\"}}}},\"results\":[{}]}}]\n}}\n",
         results.join(",")
     )
 }

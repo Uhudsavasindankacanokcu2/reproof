@@ -16,7 +16,7 @@ use std::time::Instant;
 use diff::Severity;
 use output::ScanEntry;
 
-const VERSION: &str = "1.2.0";
+const VERSION: &str = "1.3.0";
 
 const USAGE: &str = "\
 reproof - zero-dependency binary supply-chain diff and hardening verifier
@@ -685,7 +685,7 @@ mod tests {
             .any(|f| f.rule_id == "hardening/cfi-removed"));
         let sarif = output::render_diff_sarif(&d);
         assert!(sarif.contains("\"version\":\"2.1.0\""));
-        assert!(sarif.contains("\"version\":\"1.2.0\""));
+        assert!(sarif.contains("\"version\":\"1.3.0\""));
         let html = output::render_diff_html(&d);
         assert!(html.contains("<!doctype html>"));
     }
@@ -823,5 +823,40 @@ mod tests {
         // Direct DER edge cases.
         let _ = format::pe::extract_authenticode_signer(&[]);
         let _ = format::pe::extract_authenticode_signer(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff]);
+    }
+
+    #[test]
+    fn inspect_own_compiled_binary() {
+        let exe = std::env::current_exe().expect("current_exe");
+        let data = fs::read(&exe).expect("read own binary");
+        let rep = format::parse(&data).expect("parse own binary");
+        assert!(!rep.sections.is_empty());
+        assert!(!rep.arch.is_empty());
+        assert!(rep.hardening.nx == Some(true));
+    }
+
+    #[test]
+    fn go_buildinfo_and_compiler_downgrade() {
+        let mut fake_go = vec![0u8; 32];
+        fake_go[0..14].copy_from_slice(b"\xff Go buildinf:");
+        fake_go[14] = 8; // 64-bit
+        fake_go[15] = 0x02; // inline string format
+        let ver = b"go1.24.2";
+        fake_go.push(ver.len() as u8);
+        fake_go.extend_from_slice(ver);
+        let modinfo = b"mod\texample.com/app\tv1.0.0\t\ndep\texample.com/lib\tv0.2.0\t\n";
+        fake_go.push(modinfo.len() as u8);
+        fake_go.extend_from_slice(modinfo);
+
+        let (c, deps) = format::gobuild::extract_toolchain_and_go_deps(&fake_go, &[]);
+        assert_eq!(c.as_deref(), Some("go1.24.2"));
+        assert_eq!(
+            deps.get("example.com/lib").map(|s| s.as_str()),
+            Some("v0.2.0")
+        );
+        assert_eq!(
+            format::gobuild::compare_compiler_version("go1.23.0", "go1.24.2"),
+            std::cmp::Ordering::Less
+        );
     }
 }

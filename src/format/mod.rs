@@ -1,8 +1,9 @@
 pub mod elf;
+pub mod gobuild;
 pub mod macho;
 pub mod pe;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entropy::{self, ExtractedStrings};
 use crate::sha256;
@@ -53,6 +54,8 @@ pub struct BinaryReport {
     pub min_os: Option<String>,
     pub symbol_versions: BTreeSet<String>,
     pub max_glibc: Option<String>,
+    pub compiler: Option<String>,
+    pub go_deps: BTreeMap<String, String>,
     pub init_array_count: usize,
     pub ifunc_count: usize,
     pub overlay_bytes: u64,
@@ -90,6 +93,9 @@ pub fn parse_with_slice(data: &[u8], wanted_slice: Option<&str>) -> Result<Binar
         );
     };
 
+    let (compiler, go_deps) = gobuild::extract_toolchain_and_go_deps(data, &report.sections);
+    report.compiler = compiler;
+    report.go_deps = go_deps;
     report.size = data.len() as u64;
     report.sha256 = file_hash;
     report.strings = strings;
