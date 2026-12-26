@@ -12,7 +12,7 @@ Pure-Rust (`std` only, zero crates, zero `unsafe`) inspector, supply-chain diff 
 [![Rust](https://img.shields.io/badge/rust-std%20only-orange?logo=rust)](Cargo.toml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Security advisories](https://github.com/Uhudsavasindankacanokcu2/reproof/security/advisories/new) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+[Security advisories](https://github.com/Uhudsavasindankacanokcu2/reproof/security/advisories/new) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Sponsor](https://github.com/sponsors/Uhudsavasindankacanokcu2)
 
 <p align="center">
   <img src="assets/terminal.svg" alt="Verbatim reproof inspect and repro output on compiled arm64 binaries" width="880">
