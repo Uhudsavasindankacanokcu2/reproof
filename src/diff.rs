@@ -107,6 +107,14 @@ const DANGEROUS_IMPORTS: &[(&str, Severity, &str)] = &[
     ),
 ];
 
+const DANGEROUS_ENTITLEMENTS: &[&str] = &[
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.get-task-allow",
+    "com.apple.security.cs.allow-dyld-environment-variables",
+    "com.apple.security.cs.debugger",
+];
+
 pub fn compare(
     old_path: &str,
     new_path: &str,
@@ -150,6 +158,14 @@ pub fn compare(
     );
     check_bool_drop(
         &mut findings,
+        "hardening/cfi-removed",
+        Severity::Medium,
+        "CFI (CET IBT/SHSTK or ARM64 BTI/PAC) removed",
+        old.hardening.cfi,
+        new.hardening.cfi,
+    );
+    check_bool_drop(
+        &mut findings,
         "hardening/codesign-removed",
         Severity::High,
         "Code signature removed",
@@ -181,6 +197,77 @@ pub fn compare(
         new.hardening.high_entropy_va,
     );
 
+    if old.hardening.adhoc_signed == Some(false) && new.hardening.adhoc_signed == Some(true) {
+        findings.push(Finding {
+            rule_id: "hardening/adhoc-downgrade".to_string(),
+            severity: Severity::High,
+            message: "Signature downgraded from developer identity to ad-hoc".to_string(),
+            detail: "ad-hoc signatures do not verify publisher provenance".to_string(),
+        });
+    }
+
+    if let (Some(ot), Some(nt)) = (&old.hardening.team_id, &new.hardening.team_id) {
+        if ot != nt {
+            findings.push(Finding {
+                rule_id: "hardening/team-id-changed".to_string(),
+                severity: Severity::Critical,
+                message: format!("Apple Team ID changed: {ot} -> {nt}"),
+                detail: "signing identity mismatch indicates possible tampering or re-signing"
+                    .to_string(),
+            });
+        }
+    }
+
+    if let (Some(osid), Some(nsid)) = (&old.hardening.signing_id, &new.hardening.signing_id) {
+        if osid != nsid {
+            findings.push(Finding {
+                rule_id: "hardening/signing-id-changed".to_string(),
+                severity: Severity::High,
+                message: format!("Signing identifier changed: {osid} -> {nsid}"),
+                detail: "CodeDirectory identifier differs from baseline".to_string(),
+            });
+        }
+    }
+
+    for asym in &new.fat_asymmetry {
+        if !old.fat_asymmetry.contains(asym) {
+            findings.push(Finding {
+                rule_id: "hardening/fat-slice-asymmetry".to_string(),
+                severity: Severity::Critical,
+                message: format!("Universal Fat slice hardening asymmetry: {asym}"),
+                detail: "one architecture slice has weaker protections than another".to_string(),
+            });
+        }
+    }
+
+    for ent in new
+        .hardening
+        .entitlements
+        .difference(&old.hardening.entitlements)
+    {
+        let dangerous = DANGEROUS_ENTITLEMENTS.iter().any(|d| ent == d);
+        findings.push(Finding {
+            rule_id: if dangerous {
+                "entitlements/dangerous-added"
+            } else {
+                "entitlements/added"
+            }
+            .to_string(),
+            severity: if dangerous {
+                Severity::Critical
+            } else {
+                Severity::Medium
+            },
+            message: format!("New Mach-O entitlement: {ent}"),
+            detail: if dangerous {
+                "weakens macOS library validation, memory safety, or debugging isolation"
+            } else {
+                "entitlement did not appear in baseline binary"
+            }
+            .to_string(),
+        });
+    }
+
     if let (Some(o_rel), Some(n_rel)) = (&old.hardening.relro, &new.hardening.relro) {
         let rank = |s: &str| match s {
             "full" => 2,
@@ -208,7 +295,77 @@ pub fn compare(
         }
     }
 
-    // 2. Libraries & suspicious RPATH drift.
+    // 2. Dynamic loader, IFUNC, init_array, packer, overlay, PDB deltas.
+    if let (Some(oi), Some(ni)) = (&old.interp, &new.interp) {
+        if oi != ni {
+            findings.push(Finding {
+                rule_id: "deps/interp-changed".to_string(),
+                severity: Severity::High,
+                message: format!("ELF dynamic loader changed: {oi} -> {ni}"),
+                detail: "unexpected PT_INTERP swap can redirect process startup".to_string(),
+            });
+        }
+    }
+
+    if new.ifunc_count > old.ifunc_count {
+        findings.push(Finding {
+            rule_id: "elf/new-ifunc".to_string(),
+            severity: Severity::High,
+            message: format!(
+                "GNU IFUNC symbol count increased: {} -> {}",
+                old.ifunc_count, new.ifunc_count
+            ),
+            detail: "IFUNC resolvers execute during dynamic linking before main()".to_string(),
+        });
+    }
+
+    if new.init_array_count > old.init_array_count {
+        findings.push(Finding {
+            rule_id: "elf/init-array-grew".to_string(),
+            severity: Severity::Medium,
+            message: format!(
+                "ELF .init_array constructor count grew: {} -> {}",
+                old.init_array_count, new.init_array_count
+            ),
+            detail: "new pre-main constructor function registered".to_string(),
+        });
+    }
+
+    for packer in new.packers.difference(&old.packers) {
+        findings.push(Finding {
+            rule_id: "sections/packer-detected".to_string(),
+            severity: Severity::Critical,
+            message: format!("Known packer section signature detected: {packer}"),
+            detail: "packed binaries conceal code and often trigger supply-chain review"
+                .to_string(),
+        });
+    }
+
+    if new.overlay_bytes >= 1024 && new.overlay_bytes > old.overlay_bytes.saturating_add(512) {
+        findings.push(Finding {
+            rule_id: "pe/overlay-added".to_string(),
+            severity: Severity::High,
+            message: format!(
+                "PE trailing overlay grew: {} -> {} bytes",
+                old.overlay_bytes, new.overlay_bytes
+            ),
+            detail: "unmapped bytes appended after final section outside certificate table"
+                .to_string(),
+        });
+    }
+
+    if let Some(np) = &new.pdb_path {
+        if old.pdb_path.as_deref() != Some(np.as_str()) {
+            findings.push(Finding {
+                rule_id: "pe/pdb-changed".to_string(),
+                severity: Severity::Low,
+                message: format!("PE CodeView PDB path changed: {np}"),
+                detail: "build environment debug path differs from baseline".to_string(),
+            });
+        }
+    }
+
+    // 3. Libraries & suspicious RPATH drift.
     let added_libraries: Vec<String> = new.libraries.difference(&old.libraries).cloned().collect();
     let removed_libraries: Vec<String> =
         old.libraries.difference(&new.libraries).cloned().collect();
@@ -240,7 +397,7 @@ pub fn compare(
         });
     }
 
-    // 3. Dangerous newly introduced imports.
+    // 4. Dangerous newly introduced imports.
     let added_imports: Vec<String> = new.imports.difference(&old.imports).cloned().collect();
     let removed_imports: Vec<String> = old.imports.difference(&new.imports).cloned().collect();
     for imp in &added_imports {
@@ -257,7 +414,7 @@ pub fn compare(
         }
     }
 
-    // 4. Section entropy spikes & new high-entropy sections.
+    // 5. Section entropy spikes & new high-entropy sections.
     let old_secs: BTreeMap<&str, _> = old.sections.iter().map(|s| (s.name.as_str(), s)).collect();
     for nsec in &new.sections {
         match old_secs.get(nsec.name.as_str()) {
@@ -282,7 +439,7 @@ pub fn compare(
                             "New section {} ({} bytes, entropy {:.2})",
                             nsec.name, nsec.size, nsec.entropy
                         ),
-                        detail: format!("sha256: {}", &nsec.sha256[..16]),
+                        detail: format!("sha256: {}", &nsec.sha256[..nsec.sha256.len().min(16)]),
                     });
                 }
             }
@@ -303,7 +460,7 @@ pub fn compare(
         }
     }
 
-    // 5. Embedded IOC string deltas.
+    // 6. Embedded IOC string deltas.
     let added_urls: Vec<String> = new
         .strings
         .urls
@@ -369,6 +526,26 @@ pub fn compare(
         added_urls,
         added_ips,
     }
+}
+
+pub fn apply_policy(report: &mut DiffReport, ignore_rules: &[String], ignore_urls: &[String]) {
+    if ignore_rules.is_empty() && ignore_urls.is_empty() {
+        return;
+    }
+    report.findings.retain(|f| {
+        if ignore_rules.iter().any(|r| r == &f.rule_id) {
+            return false;
+        }
+        if f.rule_id == "strings/new-url" && ignore_urls.iter().any(|sub| f.message.contains(sub)) {
+            return false;
+        }
+        true
+    });
+    report.max_severity = report
+        .findings
+        .first()
+        .map(|f| f.severity)
+        .unwrap_or(Severity::Pass);
 }
 
 fn check_bool_drop(

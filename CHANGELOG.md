@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.0 - 2026-12-26
+
+- **Mach-O deep code-sign & Fat asymmetry:** extracts `CodeDirectory` `signing_id`, `team_id`, `CS_ADHOC`, and embedded XML entitlements (`CSSLOT_ENTITLEMENTS`); parses `FAT_MAGIC_64` and compares hardening across all Universal slices (`--slice <arch>`).
+- **ELF supply-chain signals:** parses `PT_INTERP`, `.note.gnu.build-id`, `.note.gnu.property` (Intel CET IBT/SHSTK & AArch64 BTI/PAC CFI), `SHT_INIT_ARRAY` constructor count, and `STT_GNU_IFUNC` resolver count (XZ Utils class).
+- **PE deep inspection:** parses Export Directory, Delay-Load Import Directory, CodeView `RSDS` PDB paths, trailing overlay byte count (excluding trailing Authenticode certs), and packer section signatures (`UPX`, `VMProtect`, `Themida`, `ASPack`, `Petite`, `MPRESS`).
+- **Baseline lockfiles & directory scanning:** zero-dependency JSON parser/serializer powering `reproof baseline`, `reproof verify`, `reproof scan <dir>`, and policy flags (`--ignore-rule`, `--ignore-url`).
+- **New diff rules:** `hardening/cfi-removed`, `hardening/team-id-changed`, `hardening/signing-id-changed`, `hardening/adhoc-downgrade`, `hardening/fat-slice-asymmetry`, `entitlements/dangerous-added`, `deps/interp-changed`, `elf/new-ifunc`, `elf/init-array-grew`, `sections/packer-detected`, `pe/overlay-added`, `pe/pdb-changed`.
+
 ## v1.0.0 - 2026-12-26
 
 Initial production release.

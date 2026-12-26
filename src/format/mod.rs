@@ -24,8 +24,13 @@ pub struct Hardening {
     pub relro: Option<String>, // "none", "partial", "full"
     pub stack_canary: Option<bool>,
     pub fortify: Option<bool>,
+    pub cfi: Option<bool>, // Intel CET (IBT/SHSTK) or AArch64 BTI/PAC
     pub code_signed: Option<bool>,
+    pub adhoc_signed: Option<bool>,
     pub hardened_runtime: Option<bool>,
+    pub signing_id: Option<String>,
+    pub team_id: Option<String>,
+    pub entitlements: BTreeSet<String>,
     pub cfg: Option<bool>,
     pub high_entropy_va: Option<bool>,
     pub rwx_sections: Vec<String>,
@@ -39,6 +44,15 @@ pub struct BinaryReport {
     pub endian: String,
     pub size: u64,
     pub sha256: String,
+    pub slices: Vec<String>,
+    pub fat_asymmetry: Vec<String>,
+    pub interp: Option<String>,
+    pub build_id: Option<String>,
+    pub init_array_count: usize,
+    pub ifunc_count: usize,
+    pub overlay_bytes: u64,
+    pub packers: BTreeSet<String>,
+    pub pdb_path: Option<String>,
     pub sections: Vec<SectionInfo>,
     pub imports: BTreeSet<String>,
     pub exports: BTreeSet<String>,
@@ -49,6 +63,10 @@ pub struct BinaryReport {
 }
 
 pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
+    parse_with_slice(data, None)
+}
+
+pub fn parse_with_slice(data: &[u8], wanted_slice: Option<&str>) -> Result<BinaryReport, String> {
     if data.len() < 16 {
         return Err("file too small to be a supported binary".to_string());
     }
@@ -58,7 +76,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     let mut report = if &data[..4] == b"\x7fELF" {
         elf::parse(data)?
     } else if macho::is_macho_or_fat(data) {
-        macho::parse(data)?
+        macho::parse_with_slice(data, wanted_slice)?
     } else if &data[..2] == b"MZ" {
         pe::parse(data)?
     } else {
@@ -71,6 +89,33 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     report.sha256 = file_hash;
     report.strings = strings;
     Ok(report)
+}
+
+pub fn is_supported_magic(header: &[u8]) -> bool {
+    if header.len() < 4 {
+        return false;
+    }
+    &header[..4] == b"\x7fELF" || macho::is_macho_or_fat(header) || &header[..2] == b"MZ"
+}
+
+pub(crate) fn detect_packer_name(section_name: &str) -> Option<&'static str> {
+    let lower = section_name.to_ascii_lowercase();
+    let trimmed = lower.trim_start_matches('.');
+    if trimmed == "upx0" || trimmed == "upx1" || trimmed == "upx2" || trimmed == "upx" {
+        Some("UPX")
+    } else if trimmed == "vmp0" || trimmed == "vmp1" || trimmed == "vmp2" {
+        Some("VMProtect")
+    } else if trimmed == "themida" || trimmed == "winlice" {
+        Some("Themida")
+    } else if trimmed == "aspack" {
+        Some("ASPack")
+    } else if trimmed == "petite" {
+        Some("Petite")
+    } else if trimmed == "mpress" || trimmed == "mpress1" || trimmed == "mpress2" {
+        Some("MPRESS")
+    } else {
+        None
+    }
 }
 
 pub(crate) fn read_u16(data: &[u8], off: usize, le: bool) -> Option<u16> {
@@ -120,4 +165,14 @@ pub(crate) fn section_slice(data: &[u8], off: u64, size: u64) -> &[u8] {
         return &[];
     }
     &data[start..end.min(data.len())]
+}
+
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }

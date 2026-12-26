@@ -11,6 +11,8 @@ const MH_MAGIC_64: u32 = 0xfeed_facf;
 const MH_CIGAM_64: u32 = 0xcffa_edfe;
 const FAT_MAGIC: u32 = 0xcafe_babe;
 const FAT_CIGAM: u32 = 0xbeba_feca;
+const FAT_MAGIC_64: u32 = 0xcafe_babf;
+const FAT_CIGAM_64: u32 = 0xbfba_feca;
 
 const LC_SEGMENT: u32 = 0x1;
 const LC_SYMTAB: u32 = 0x2;
@@ -26,6 +28,8 @@ const MH_NO_HEAP_EXECUTION: u32 = 0x0100_0000;
 
 const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xfade_0cc0;
 const CSMAGIC_CODEDIRECTORY: u32 = 0xfade_0c02;
+const CSMAGIC_EMBEDDED_ENTITLEMENTS: u32 = 0xfade_7171;
+const CS_ADHOC: u32 = 0x0000_0002;
 const CS_RUNTIME: u32 = 0x0001_0000;
 
 pub fn is_macho_or_fat(data: &[u8]) -> bool {
@@ -36,40 +40,139 @@ pub fn is_macho_or_fat(data: &[u8]) -> bool {
     let ml = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
     matches!(
         m,
-        FAT_MAGIC | FAT_CIGAM | MH_MAGIC | MH_CIGAM | MH_MAGIC_64 | MH_CIGAM_64
+        FAT_MAGIC
+            | FAT_CIGAM
+            | FAT_MAGIC_64
+            | FAT_CIGAM_64
+            | MH_MAGIC
+            | MH_CIGAM
+            | MH_MAGIC_64
+            | MH_CIGAM_64
     ) || matches!(ml, MH_MAGIC | MH_MAGIC_64)
 }
 
-pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
+pub fn parse_with_slice(data: &[u8], wanted_slice: Option<&str>) -> Result<BinaryReport, String> {
     let magic_be = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-    if magic_be == FAT_MAGIC {
-        let nfat = read_u32(data, 4, false).unwrap_or(0) as usize;
+    let is_fat32 = magic_be == FAT_MAGIC || magic_be == FAT_CIGAM;
+    let is_fat64 = magic_be == FAT_MAGIC_64 || magic_be == FAT_CIGAM_64;
+    if is_fat32 || is_fat64 {
+        let fat_le = magic_be == FAT_CIGAM || magic_be == FAT_CIGAM_64;
+        let nfat = read_u32(data, 4, fat_le).unwrap_or(0) as usize;
         if nfat == 0 {
             return Err("empty Mach-O fat binary".to_string());
         }
-        // Pick arm64 slice if present, otherwise first slice.
-        let mut chosen = (0usize, 0usize);
+        let mut parsed_slices: Vec<BinaryReport> = Vec::new();
         for i in 0..nfat.min(16) {
-            let off = 8 + i * 20;
-            let cputype = read_u32(data, off, false).unwrap_or(0);
-            let slice_off = read_u32(data, off + 8, false).unwrap_or(0) as usize;
-            let slice_sz = read_u32(data, off + 12, false).unwrap_or(0) as usize;
-            if i == 0 || cputype == 0x0100_000c {
-                chosen = (slice_off, slice_sz);
-                if cputype == 0x0100_000c {
-                    break;
-                }
+            let (slice_off, slice_sz) = if is_fat64 {
+                let off = 8 + i * 32;
+                let so = read_u64(data, off + 8, fat_le).unwrap_or(0) as usize;
+                let ss = read_u64(data, off + 16, fat_le).unwrap_or(0) as usize;
+                (so, ss)
+            } else {
+                let off = 8 + i * 20;
+                let so = read_u32(data, off + 8, fat_le).unwrap_or(0) as usize;
+                let ss = read_u32(data, off + 12, fat_le).unwrap_or(0) as usize;
+                (so, ss)
+            };
+            let end = slice_off.saturating_add(slice_sz).min(data.len());
+            if slice_off >= end {
+                continue;
+            }
+            if let Ok(r) = parse_thin(&data[slice_off..end]) {
+                parsed_slices.push(r);
             }
         }
-        let end = chosen.0.saturating_add(chosen.1).min(data.len());
-        if chosen.0 >= end {
-            return Err("invalid Mach-O fat slice offset".to_string());
+        if parsed_slices.is_empty() {
+            return Err("no valid slices found in Mach-O fat binary".to_string());
         }
-        let mut r = parse_thin(&data[chosen.0..end])?;
-        r.format = format!("FAT/{}", r.format);
-        return Ok(r);
+
+        let slice_names: Vec<String> = parsed_slices.iter().map(|s| s.arch.clone()).collect();
+        let asymmetry = detect_fat_asymmetry(&parsed_slices);
+
+        let chosen_idx = if let Some(want) = wanted_slice {
+            parsed_slices
+                .iter()
+                .position(|s| s.arch.eq_ignore_ascii_case(want))
+                .ok_or_else(|| {
+                    format!(
+                        "slice {want:?} not found (available: {})",
+                        slice_names.join(", ")
+                    )
+                })?
+        } else {
+            parsed_slices
+                .iter()
+                .position(|s| s.arch == "arm64")
+                .unwrap_or(0)
+        };
+
+        let mut report = parsed_slices.swap_remove(chosen_idx);
+        report.format = format!("FAT/{}", report.format);
+        report.slices = slice_names;
+        report.fat_asymmetry = asymmetry;
+        return Ok(report);
     }
     parse_thin(data)
+}
+
+fn detect_fat_asymmetry(slices: &[BinaryReport]) -> Vec<String> {
+    if slices.len() < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let check_bool =
+        |label: &str, f: &dyn Fn(&BinaryReport) -> Option<bool>, out: &mut Vec<String>| {
+            let vals: Vec<String> = slices
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{}={}",
+                        s.arch,
+                        match f(s) {
+                            Some(true) => "yes",
+                            Some(false) => "no",
+                            None => "n/a",
+                        }
+                    )
+                })
+                .collect();
+            let distinct: BTreeSet<Option<bool>> = slices.iter().map(f).collect();
+            if distinct.len() > 1 {
+                out.push(format!("{label} mismatch ({})", vals.join(", ")));
+            }
+        };
+    check_bool("code_signed", &|s| s.hardening.code_signed, &mut out);
+    check_bool(
+        "hardened_runtime",
+        &|s| s.hardening.hardened_runtime,
+        &mut out,
+    );
+    check_bool("adhoc_signed", &|s| s.hardening.adhoc_signed, &mut out);
+    check_bool("pie", &|s| s.hardening.pie, &mut out);
+    check_bool("nx", &|s| s.hardening.nx, &mut out);
+
+    let rwx_diff: BTreeSet<bool> = slices
+        .iter()
+        .map(|s| !s.hardening.rwx_sections.is_empty())
+        .collect();
+    if rwx_diff.len() > 1 {
+        let vals: Vec<String> = slices
+            .iter()
+            .map(|s| {
+                format!(
+                    "{}={}",
+                    s.arch,
+                    if s.hardening.rwx_sections.is_empty() {
+                        "clean"
+                    } else {
+                        "RWX"
+                    }
+                )
+            })
+            .collect();
+        out.push(format!("rwx_sections mismatch ({})", vals.join(", ")));
+    }
+    out
 }
 
 fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
@@ -102,7 +205,11 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
     let mut exports = BTreeSet::new();
     let mut rwx_sections = Vec::new();
     let mut code_signed = false;
+    let mut adhoc_signed = false;
     let mut hardened_runtime = false;
+    let mut signing_id: Option<String> = None;
+    let mut team_id: Option<String> = None;
+    let mut entitlements = BTreeSet::new();
     let mut has_canary = false;
 
     let mut off = hdr_size;
@@ -239,7 +346,14 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
                 if datasize > 0 {
                     code_signed = true;
                     let sig = section_slice(data, dataoff, datasize);
-                    hardened_runtime = detect_hardened_runtime(sig);
+                    parse_codesig(
+                        sig,
+                        &mut hardened_runtime,
+                        &mut adhoc_signed,
+                        &mut signing_id,
+                        &mut team_id,
+                        &mut entitlements,
+                    );
                 }
             }
             _ => {}
@@ -257,6 +371,15 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
         endian: if le { "little" } else { "big" }.to_string(),
         size: 0,
         sha256: String::new(),
+        slices: Vec::new(),
+        fat_asymmetry: Vec::new(),
+        interp: None,
+        build_id: None,
+        init_array_count: 0,
+        ifunc_count: 0,
+        overlay_bytes: 0,
+        packers: BTreeSet::new(),
+        pdb_path: None,
         sections,
         imports,
         exports,
@@ -267,7 +390,11 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
             nx: Some(nx),
             stack_canary: Some(has_canary),
             code_signed: Some(code_signed),
+            adhoc_signed: Some(adhoc_signed),
             hardened_runtime: Some(hardened_runtime),
+            signing_id,
+            team_id,
+            entitlements,
             rwx_sections,
             ..Default::default()
         },
@@ -275,28 +402,91 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
     })
 }
 
-fn detect_hardened_runtime(sig: &[u8]) -> bool {
+fn parse_codesig(
+    sig: &[u8],
+    hardened_runtime: &mut bool,
+    adhoc_signed: &mut bool,
+    signing_id: &mut Option<String>,
+    team_id: &mut Option<String>,
+    entitlements: &mut BTreeSet<String>,
+) {
     // CodeSignature SuperBlob is always big-endian.
     if sig.len() < 12 || read_u32(sig, 0, false) != Some(CSMAGIC_EMBEDDED_SIGNATURE) {
-        return false;
+        return;
     }
     let count = read_u32(sig, 8, false).unwrap_or(0) as usize;
     for i in 0..count.min(32) {
         let off = 12 + i * 8;
-        let blob_off = match read_u32(sig, off + 4, false) {
-            Some(v) => v as usize,
-            None => continue,
+        let Some(blob_off_u32) = read_u32(sig, off + 4, false) else {
+            continue;
         };
-        if blob_off + 16 <= sig.len()
-            && read_u32(sig, blob_off, false) == Some(CSMAGIC_CODEDIRECTORY)
-        {
-            let cd_flags = read_u32(sig, blob_off + 12, false).unwrap_or(0);
-            if cd_flags & CS_RUNTIME != 0 {
-                return true;
+        let blob_off = blob_off_u32 as usize;
+        if blob_off + 8 > sig.len() {
+            continue;
+        }
+        let Some(magic) = read_u32(sig, blob_off, false) else {
+            continue;
+        };
+        let blob_len = read_u32(sig, blob_off + 4, false).unwrap_or(0) as usize;
+        let blob_end = blob_off.saturating_add(blob_len).min(sig.len());
+        let blob = &sig[blob_off..blob_end];
+
+        match magic {
+            CSMAGIC_CODEDIRECTORY if blob.len() >= 24 => {
+                let version = read_u32(blob, 8, false).unwrap_or(0);
+                let cd_flags = read_u32(blob, 12, false).unwrap_or(0);
+                if cd_flags & CS_RUNTIME != 0 {
+                    *hardened_runtime = true;
+                }
+                if cd_flags & CS_ADHOC != 0 {
+                    *adhoc_signed = true;
+                }
+                let ident_off = read_u32(blob, 20, false).unwrap_or(0) as usize;
+                if ident_off > 0 && signing_id.is_none() {
+                    if let Some(id) = read_cstr(blob, ident_off) {
+                        if !id.is_empty() {
+                            *signing_id = Some(id);
+                        }
+                    }
+                }
+                if version >= 0x20200 && blob.len() >= 52 && team_id.is_none() {
+                    let team_off = read_u32(blob, 48, false).unwrap_or(0) as usize;
+                    if team_off > 0 {
+                        if let Some(tid) = read_cstr(blob, team_off) {
+                            if !tid.is_empty() {
+                                *team_id = Some(tid);
+                            }
+                        }
+                    }
+                }
             }
+            CSMAGIC_EMBEDDED_ENTITLEMENTS if blob.len() > 8 => {
+                if let Ok(xml) = std::str::from_utf8(&blob[8..]) {
+                    parse_entitlement_keys(xml, entitlements);
+                }
+            }
+            _ => {}
         }
     }
-    false
+}
+
+fn parse_entitlement_keys(xml: &str, out: &mut BTreeSet<String>) {
+    let mut rest = xml;
+    while let Some(s) = rest.find("<key>") {
+        let after_open = &rest[s + 5..];
+        let Some(e) = after_open.find("</key>") else {
+            break;
+        };
+        let key = after_open[..e].trim();
+        let after_key = after_open[e + 6..].trim_start();
+        if !key.is_empty()
+            && !after_key.starts_with("<false/>")
+            && !after_key.starts_with("<false />")
+        {
+            out.insert(key.to_string());
+        }
+        rest = &after_open[e + 6..];
+    }
 }
 
 fn fixed_cstr(data: &[u8], off: usize, len: usize) -> String {

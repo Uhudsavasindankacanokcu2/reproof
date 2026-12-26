@@ -41,30 +41,72 @@ pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
         "format:   {} ({}, {}-bit, {})\n",
         r.format, r.arch, r.bits, r.endian
     ));
+    if !r.slices.is_empty() {
+        s.push_str(&format!("slices:   {}\n", r.slices.join(", ")));
+    }
     s.push_str(&format!("size:     {} bytes\n", r.size));
     s.push_str(&format!("sha256:   {}\n", r.sha256));
+    if let Some(bid) = &r.build_id {
+        s.push_str(&format!("build-id: {bid}\n"));
+    }
+    if let Some(ip) = &r.interp {
+        s.push_str(&format!("interp:   {ip}\n"));
+    }
     s.push_str(&format!(
-        "harden:   pie={} nx={} canary={} relro={} signed={} runtime={} cfg={}\n",
+        "harden:   pie={} nx={} canary={} relro={} cfi={} signed={} adhoc={} runtime={} cfg={}\n",
         fmt_opt_bool(r.hardening.pie),
         fmt_opt_bool(r.hardening.nx),
         fmt_opt_bool(r.hardening.stack_canary),
         r.hardening.relro.as_deref().unwrap_or("n/a"),
+        fmt_opt_bool(r.hardening.cfi),
         fmt_opt_bool(r.hardening.code_signed),
+        fmt_opt_bool(r.hardening.adhoc_signed),
         fmt_opt_bool(r.hardening.hardened_runtime),
         fmt_opt_bool(r.hardening.cfg),
     ));
+    if r.hardening.signing_id.is_some() || r.hardening.team_id.is_some() {
+        s.push_str(&format!(
+            "identity: signing_id={} team_id={}\n",
+            r.hardening.signing_id.as_deref().unwrap_or("-"),
+            r.hardening.team_id.as_deref().unwrap_or("-"),
+        ));
+    }
+    if !r.hardening.entitlements.is_empty() {
+        let ents: Vec<&str> = r
+            .hardening
+            .entitlements
+            .iter()
+            .map(|x| x.as_str())
+            .collect();
+        s.push_str(&format!("entitle:  {}\n", ents.join(", ")));
+    }
     if !r.hardening.rwx_sections.is_empty() {
         s.push_str(&format!(
             "rwx:      {}\n",
             r.hardening.rwx_sections.join(", ")
         ));
     }
+    if !r.fat_asymmetry.is_empty() {
+        s.push_str(&format!("asym:     {}\n", r.fat_asymmetry.join("; ")));
+    }
+    if !r.packers.is_empty() {
+        let ps: Vec<&str> = r.packers.iter().map(|x| x.as_str()).collect();
+        s.push_str(&format!("packer:   {}\n", ps.join(", ")));
+    }
+    if r.overlay_bytes > 0 {
+        s.push_str(&format!("overlay:  {} bytes\n", r.overlay_bytes));
+    }
+    if let Some(pdb) = &r.pdb_path {
+        s.push_str(&format!("pdb:      {pdb}\n"));
+    }
     s.push_str(&format!(
-        "counts:   {} sections, {} libs, {} imports, {} exports, {} urls\n",
+        "counts:   {} sections, {} libs, {} imports, {} exports, {} ifunc, {} init_array, {} urls\n",
         r.sections.len(),
         r.libraries.len(),
         r.imports.len(),
         r.exports.len(),
+        r.ifunc_count,
+        r.init_array_count,
         r.strings.urls.len()
     ));
     if !r.sections.is_empty() {
@@ -81,7 +123,7 @@ pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
                 sec.size,
                 sec.entropy,
                 flags,
-                &sec.sha256[..16]
+                &sec.sha256[..sec.sha256.len().min(16)]
             ));
         }
     }
@@ -90,8 +132,16 @@ pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
 
 pub fn render_inspect_json(path: &str, r: &BinaryReport) -> String {
     let libs: Vec<String> = r.libraries.iter().map(|x| json_escape(x)).collect();
+    let ents: Vec<String> = r
+        .hardening
+        .entitlements
+        .iter()
+        .map(|x| json_escape(x))
+        .collect();
+    let packers: Vec<String> = r.packers.iter().map(|x| json_escape(x)).collect();
+    let asym: Vec<String> = r.fat_asymmetry.iter().map(|x| json_escape(x)).collect();
     format!(
-        "{{\"path\":{},\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"sections\":{},\"imports\":{},\"exports\":{},\"libraries\":[{}]}}\n",
+        "{{\"path\":{},\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"ifunc_count\":{},\"init_array_count\":{},\"overlay_bytes\":{},\"packers\":[{}],\"fat_asymmetry\":[{}],\"team_id\":{},\"signing_id\":{},\"entitlements\":[{}],\"sections\":{},\"imports\":{},\"exports\":{},\"libraries\":[{}]}}\n",
         json_escape(path),
         json_escape(&r.format),
         json_escape(&r.arch),
@@ -99,10 +149,89 @@ pub fn render_inspect_json(path: &str, r: &BinaryReport) -> String {
         json_escape(&r.endian),
         r.size,
         json_escape(&r.sha256),
+        r.ifunc_count,
+        r.init_array_count,
+        r.overlay_bytes,
+        packers.join(","),
+        asym.join(","),
+        r.hardening
+            .team_id
+            .as_deref()
+            .map(json_escape)
+            .unwrap_or_else(|| "null".to_string()),
+        r.hardening
+            .signing_id
+            .as_deref()
+            .map(json_escape)
+            .unwrap_or_else(|| "null".to_string()),
+        ents.join(","),
         r.sections.len(),
         r.imports.len(),
         r.exports.len(),
         libs.join(",")
+    )
+}
+
+pub struct ScanEntry {
+    pub path: String,
+    pub format: String,
+    pub arch: String,
+    pub risk: Severity,
+    pub flags: Vec<String>,
+}
+
+pub fn render_scan_table(entries: &[ScanEntry]) -> String {
+    let mut s = String::new();
+    s.push_str(&format!(
+        "reproof scan  ({} binaries inspected)\n",
+        entries.len()
+    ));
+    s.push_str(&format!(
+        "{:<8} {:<12} {:<8} {:<36} {}\n",
+        "RISK", "FORMAT", "ARCH", "PATH", "FLAGS"
+    ));
+    for e in entries {
+        let p = if e.path.len() > 36 {
+            format!("...{}", &e.path[e.path.len() - 33..])
+        } else {
+            e.path.clone()
+        };
+        let fl = if e.flags.is_empty() {
+            "-".to_string()
+        } else {
+            e.flags.join(", ")
+        };
+        s.push_str(&format!(
+            "{:<8} {:<12} {:<8} {:<36} {}\n",
+            e.risk.as_str(),
+            e.format,
+            e.arch,
+            p,
+            fl
+        ));
+    }
+    s
+}
+
+pub fn render_scan_json(entries: &[ScanEntry]) -> String {
+    let rows: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            let fl: Vec<String> = e.flags.iter().map(|f| json_escape(f)).collect();
+            format!(
+                "{{\"path\":{},\"format\":{},\"arch\":{},\"risk\":{},\"flags\":[{}]}}",
+                json_escape(&e.path),
+                json_escape(&e.format),
+                json_escape(&e.arch),
+                json_escape(e.risk.as_str()),
+                fl.join(",")
+            )
+        })
+        .collect();
+    format!(
+        "{{\"count\":{},\"entries\":[{}]}}\n",
+        entries.len(),
+        rows.join(",")
     )
 }
 
@@ -113,13 +242,13 @@ pub fn render_diff_table(d: &DiffReport) -> String {
         "  old: {} ({} bytes, {})\n",
         d.old_path,
         d.old_size,
-        &d.old_sha256[..16]
+        &d.old_sha256[..d.old_sha256.len().min(16)]
     ));
     s.push_str(&format!(
         "  new: {} ({} bytes, {})\n",
         d.new_path,
         d.new_size,
-        &d.new_sha256[..16]
+        &d.new_sha256[..d.new_sha256.len().min(16)]
     ));
     s.push_str(&format!("  fmt: {} / {}\n\n", d.format, d.arch));
 
@@ -130,7 +259,7 @@ pub fn render_diff_table(d: &DiffReport) -> String {
 
     for f in &d.findings {
         s.push_str(&format!(
-            "  [{:<8}] {:<30} {}\n",
+            "  [{:<8}] {:<32} {}\n",
             f.severity.as_str(),
             f.rule_id,
             f.message
@@ -191,7 +320,7 @@ pub fn render_diff_sarif(d: &DiffReport) -> String {
         })
         .collect();
     format!(
-        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"reproof\",\"version\":\"1.0.0\"}}}},\"results\":[{}]}}]\n}}\n",
+        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"reproof\",\"version\":\"1.1.0\"}}}},\"results\":[{}]}}]\n}}\n",
         results.join(",")
     )
 }
@@ -228,8 +357,8 @@ pub fn render_diff_html(d: &DiffReport) -> String {
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>reproof diff</title><style>body{{background:#0d1117;color:#e6edf3;font-family:ui-monospace,Menlo,monospace;margin:24px;font-size:13px}}table{{width:100%;border-collapse:collapse;background:#161b22;border:1px solid #30363d}}th,td{{padding:9px 12px;border-bottom:1px solid #21262d;text-align:left}}th{{color:#8b949e;font-size:11px;text-transform:uppercase}}</style></head><body><h1>reproof diff <span style=\"color:{badge_color}\">[{}]</span></h1><p style=\"color:#8b949e\">old: {} ({}) &rarr; new: {} ({})</p><table><thead><tr><th>Severity</th><th>Rule</th><th>Finding</th><th>Detail</th></tr></thead><tbody>{rows}</tbody></table></body></html>\n",
         html_escape(d.max_severity.as_str()),
         html_escape(&d.old_path),
-        html_escape(&d.old_sha256[..16]),
+        html_escape(&d.old_sha256[..d.old_sha256.len().min(16)]),
         html_escape(&d.new_path),
-        html_escape(&d.new_sha256[..16]),
+        html_escape(&d.new_sha256[..d.new_sha256.len().min(16)]),
     )
 }

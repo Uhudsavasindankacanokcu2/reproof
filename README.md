@@ -20,11 +20,11 @@ Before upgrading a binary dependency or shipping a release artifact, you want to
 ## Features
 
 - **Native binary parsers (zero crates, zero `unsafe`):**
-  - **ELF32 / ELF64** (LE/BE): sections, dynamic libraries (`DT_NEEDED`), `RPATH`/`RUNPATH`, imports/exports, `PIE`, `NX`, `RELRO` (none/partial/full), stack canary, `FORTIFY_SOURCE`, RWX mappings.
-  - **Mach-O 32 / 64 + Universal Fat**: segments/sections, dylibs, `LC_RPATH`, imports/exports, `PIE`, `NX`, stack canary, `LC_CODE_SIGNATURE`, and `CS_RUNTIME` Hardened Runtime flag inspection.
-  - **PE32 / PE32+**: sections, imports/DLLs, `ASLR`, `HighEntropyVA`, `NX/DEP`, `ControlFlowGuard`, Authenticode signature presence, RWX sections.
-- **Supply-chain diff engine:** flags hardening regressions, dangerous new imports (`dlopen`, `dlsym`, `execve`, `system`, `popen`, `ptrace`, `mprotect`, `socket`, `connect`, `VirtualAlloc`, `CreateRemoteThread`, `WriteProcessMemory`, `URLDownloadToFile`), suspicious `RPATH` entries, section entropy spikes (`>= +0.8` or new section `>= 7.2`), and newly embedded URLs/IPs/shell literals (ASCII + UTF-16LE).
-- **CI-ready outputs:** `table`, `json`, `sarif` (2.1.0 for GitHub Code Scanning), and self-contained dark-mode `html`. Gate builds with `--fail-on low|medium|high|critical`.
+  - **ELF32 / ELF64** (LE/BE): sections, dynamic libraries (`DT_NEEDED`), `PT_INTERP`, `RPATH`/`RUNPATH`, imports/exports, `.note.gnu.build-id`, `.note.gnu.property` (Intel CET IBT/SHSTK & AArch64 BTI/PAC CFI), `SHT_INIT_ARRAY`, `STT_GNU_IFUNC`, `PIE`, `NX`, `RELRO` (none/partial/full), stack canary, `FORTIFY_SOURCE`, RWX mappings, packer signatures.
+  - **Mach-O 32 / 64 + Universal Fat (32/64)**: segments/sections, dylibs, `LC_RPATH`, imports/exports, `PIE`, `NX`, stack canary, `LC_CODE_SIGNATURE`, `CS_RUNTIME`, `CS_ADHOC`, `signing_id`, `team_id`, embedded entitlements (`CSSLOT_ENTITLEMENTS`), cross-slice Universal Fat hardening asymmetry (`--slice <arch>`).
+  - **PE32 / PE32+**: sections, imports, delay-load imports, exports, DLLs, CodeView `RSDS` PDB path, trailing overlay bytes, packer signatures (`UPX`, `VMProtect`, `Themida`, `ASPack`, `Petite`, `MPRESS`), `ASLR`, `HighEntropyVA`, `NX/DEP`, `ControlFlowGuard`, Authenticode signature presence, RWX sections.
+- **Supply-chain diff engine:** flags hardening/CFI regressions, Apple Team ID & signing ID changes, dangerous macOS entitlements, Fat slice asymmetry, `PT_INTERP` swaps, new `STT_GNU_IFUNC` resolvers, `.init_array` growth, packer signatures, PE overlay growth, dangerous new imports, suspicious `RPATH` entries, section entropy spikes, and newly embedded URLs/IPs/shell literals (ASCII + UTF-16LE).
+- **Baseline lockfiles & CI gating:** save baselines with `reproof baseline`, verify future builds with `reproof verify`, audit directories with `reproof scan <dir>`, suppress noise with `--ignore-rule`/`--ignore-url`, and emit `table`, `json`, `sarif` (2.1.0), or self-contained `html`.
 
 ## Install
 
@@ -51,6 +51,9 @@ cargo install --git https://github.com/Uhudsavasindankacanokcu2/reproof
 ```sh
 reproof inspect ./app
 reproof diff --fail-on high ./app-v1 ./app-v2
+reproof baseline --out app.baseline.json ./app-v1
+reproof verify --fail-on high ./app.baseline.json ./app-v2
+reproof scan /usr/local/bin
 reproof diff --format sarif --out report.sarif ./app-v1 ./app-v2
 reproof diff --format html --out report.html ./app-v1 ./app-v2
 reproof test

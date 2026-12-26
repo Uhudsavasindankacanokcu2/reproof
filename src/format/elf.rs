@@ -4,16 +4,22 @@ use crate::entropy;
 use crate::sha256;
 
 use super::{
-    read_cstr, read_u16, read_u32, read_u64, section_slice, BinaryReport, Hardening, SectionInfo,
+    detect_packer_name, hex_lower, read_cstr, read_u16, read_u32, read_u64, section_slice,
+    BinaryReport, Hardening, SectionInfo,
 };
 
 const PT_DYNAMIC: u32 = 2;
+const PT_INTERP: u32 = 3;
 const PT_GNU_STACK: u32 = 0x6474_e551;
 const PT_GNU_RELRO: u32 = 0x6474_e552;
 
 const SHT_SYMTAB: u32 = 2;
 const SHT_DYNAMIC: u32 = 6;
+const SHT_NOTE: u32 = 7;
 const SHT_DYNSYM: u32 = 11;
+const SHT_INIT_ARRAY: u32 = 14;
+
+const STT_GNU_IFUNC: u8 = 10;
 
 const SHF_WRITE: u64 = 0x1;
 const SHF_EXECINSTR: u64 = 0x4;
@@ -31,6 +37,11 @@ const DT_FLAGS: u64 = 30;
 const DF_BIND_NOW: u64 = 0x8;
 const DT_FLAGS_1: u64 = 0x6fff_fffb;
 const DF_1_NOW: u64 = 0x1;
+
+const NT_GNU_BUILD_ID: u32 = 3;
+const NT_GNU_PROPERTY_TYPE_0: u32 = 5;
+const GNU_PROPERTY_AARCH64_FEATURE_1_AND: u32 = 0xc000_0000;
+const GNU_PROPERTY_X86_FEATURE_1_AND: u32 = 0xc000_0002;
 
 pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     let class = data[4];
@@ -82,6 +93,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     let mut stack_exec = false;
     let mut rwx_sections = Vec::new();
     let mut dyn_ph: Option<(u64, u64)> = None;
+    let mut interp: Option<String> = None;
 
     for i in 0..e_phnum.min(256) {
         let off = (e_phoff as usize).saturating_add(i.saturating_mul(e_phentsize));
@@ -109,6 +121,14 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
                 }
             }
             PT_DYNAMIC => dyn_ph = Some((p_offset, p_filesz)),
+            PT_INTERP => {
+                let s = section_slice(data, p_offset, p_filesz);
+                if let Some(ip) = read_cstr(s, 0) {
+                    if !ip.is_empty() {
+                        interp = Some(ip);
+                    }
+                }
+            }
             _ => {}
         }
         if (p_flags & PF_W != 0) && (p_flags & PF_X != 0) {
@@ -116,7 +136,6 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         }
     }
 
-    // Parse section headers.
     struct RawSec {
         name_off: u32,
         sh_type: u32,
@@ -166,27 +185,49 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     let mut exports = BTreeSet::new();
     let mut libraries = BTreeSet::new();
     let mut rpaths = BTreeSet::new();
+    let mut packers = BTreeSet::new();
     let mut bind_now = false;
     let mut has_canary = false;
     let mut has_fortify = false;
+    let mut build_id: Option<String> = None;
+    let mut cfi: Option<bool> = None;
+    let mut init_array_count: usize = 0;
+    let mut ifunc_count: usize = 0;
 
     for s in &raw_secs {
         let name = read_cstr(shstrtab, s.name_off as usize).unwrap_or_default();
-        if !name.is_empty() && s.size > 0 {
-            let body = section_slice(data, s.offset, s.size);
-            let writable = (s.flags & SHF_WRITE) != 0;
-            let executable = (s.flags & SHF_EXECINSTR) != 0;
-            if writable && executable {
-                rwx_sections.push(name.clone());
+        if !name.is_empty() {
+            if let Some(p) = detect_packer_name(&name) {
+                packers.insert(p.to_string());
             }
-            sections.push(SectionInfo {
-                name: name.clone(),
-                size: s.size,
-                entropy: entropy::shannon(body),
-                sha256: sha256::hex(body),
-                writable,
-                executable,
-            });
+            if s.size > 0 {
+                let body = section_slice(data, s.offset, s.size);
+                let writable = (s.flags & SHF_WRITE) != 0;
+                let executable = (s.flags & SHF_EXECINSTR) != 0;
+                if writable && executable {
+                    rwx_sections.push(name.clone());
+                }
+                sections.push(SectionInfo {
+                    name: name.clone(),
+                    size: s.size,
+                    entropy: entropy::shannon(body),
+                    sha256: sha256::hex(body),
+                    writable,
+                    executable,
+                });
+            }
+        }
+
+        if s.sh_type == SHT_INIT_ARRAY && s.size > 0 {
+            let entry_sz = (bits / 8) as u64;
+            if let Some(count) = s.size.checked_div(entry_sz) {
+                init_array_count = init_array_count.saturating_add(count as usize);
+            }
+        }
+
+        if s.sh_type == SHT_NOTE && s.size >= 12 {
+            let note_data = section_slice(data, s.offset, s.size);
+            parse_notes(note_data, bits, le, &mut build_id, &mut cfi);
         }
 
         if s.sh_type == SHT_DYNSYM || s.sh_type == SHT_SYMTAB {
@@ -204,17 +245,22 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
             let table = section_slice(data, s.offset, s.size);
             let mut pos = 0usize;
             while pos + entsz <= table.len() && imports.len() + exports.len() < 4000 {
-                let (st_name, st_shndx) = if bits == 64 {
+                let (st_name, st_info, st_shndx) = if bits == 64 {
                     (
                         read_u32(table, pos, le).unwrap_or(0),
+                        table.get(pos + 4).copied().unwrap_or(0),
                         read_u16(table, pos + 6, le).unwrap_or(0),
                     )
                 } else {
                     (
                         read_u32(table, pos, le).unwrap_or(0),
+                        table.get(pos + 12).copied().unwrap_or(0),
                         read_u16(table, pos + 14, le).unwrap_or(0),
                     )
                 };
+                if (st_info & 0x0f) == STT_GNU_IFUNC {
+                    ifunc_count = ifunc_count.saturating_add(1);
+                }
                 if st_name > 0 {
                     if let Some(sym) = read_cstr(strtab, st_name as usize) {
                         if !sym.is_empty() {
@@ -253,7 +299,6 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         }
     }
 
-    // Fallback: parse dynamic section from PT_DYNAMIC if section headers were stripped.
     if libraries.is_empty() {
         if let Some((dyn_off, dyn_sz)) = dyn_ph {
             let dyn_slice = section_slice(data, dyn_off, dyn_sz);
@@ -293,6 +338,15 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         endian: if le { "little" } else { "big" }.to_string(),
         size: 0,
         sha256: String::new(),
+        slices: Vec::new(),
+        fat_asymmetry: Vec::new(),
+        interp,
+        build_id,
+        init_array_count,
+        ifunc_count,
+        overlay_bytes: 0,
+        packers,
+        pdb_path: None,
         sections,
         imports,
         exports,
@@ -304,11 +358,77 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
             relro: Some(relro.to_string()),
             stack_canary: Some(has_canary),
             fortify: Some(has_fortify),
+            cfi,
             rwx_sections,
             ..Default::default()
         },
         strings: Default::default(),
     })
+}
+
+fn parse_notes(
+    data: &[u8],
+    bits: u8,
+    le: bool,
+    build_id: &mut Option<String>,
+    cfi: &mut Option<bool>,
+) {
+    let mut pos = 0usize;
+    let align = if bits == 64 { 8usize } else { 4usize };
+    while pos + 12 <= data.len() {
+        let namesz = read_u32(data, pos, le).unwrap_or(0) as usize;
+        let descsz = read_u32(data, pos + 4, le).unwrap_or(0) as usize;
+        let ntype = read_u32(data, pos + 8, le).unwrap_or(0);
+        pos += 12;
+
+        let name_end = pos.saturating_add(namesz);
+        if name_end > data.len() {
+            break;
+        }
+        let name = read_cstr(&data[pos..name_end], 0).unwrap_or_default();
+        let name_padded = (namesz + 3) & !3;
+        pos = pos.saturating_add(name_padded);
+
+        let desc_end = pos.saturating_add(descsz);
+        if desc_end > data.len() {
+            break;
+        }
+        let desc = &data[pos..desc_end];
+        let desc_padded = (descsz + 3) & !3;
+        pos = pos.saturating_add(desc_padded);
+
+        if name != "GNU" {
+            continue;
+        }
+        match ntype {
+            NT_GNU_BUILD_ID if !desc.is_empty() && build_id.is_none() => {
+                *build_id = Some(hex_lower(desc));
+            }
+            NT_GNU_PROPERTY_TYPE_0 => {
+                let mut p = 0usize;
+                while p + 8 <= desc.len() {
+                    let pr_type = read_u32(desc, p, le).unwrap_or(0);
+                    let pr_datasz = read_u32(desc, p + 4, le).unwrap_or(0) as usize;
+                    p += 8;
+                    if p.saturating_add(pr_datasz) > desc.len() {
+                        break;
+                    }
+                    if pr_datasz >= 4
+                        && (pr_type == GNU_PROPERTY_X86_FEATURE_1_AND
+                            || pr_type == GNU_PROPERTY_AARCH64_FEATURE_1_AND)
+                    {
+                        let flags = read_u32(desc, p, le).unwrap_or(0);
+                        // IBT(0x1)|SHSTK(0x2) on x86_64, BTI(0x1)|PAC(0x2) on AArch64.
+                        let enabled = (flags & 0x3) != 0;
+                        *cfi = Some(cfi.unwrap_or(false) || enabled);
+                    }
+                    let step = (pr_datasz + align - 1) & !(align - 1);
+                    p = p.saturating_add(step);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn parse_dynamic(
