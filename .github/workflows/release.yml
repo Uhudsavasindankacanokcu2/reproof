@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            name: linux_amd64
+            ext: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            name: darwin_arm64
+            ext: ""
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            name: darwin_amd64
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: windows_amd64
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release
+        shell: bash
+        run: |
+          set -eu
+          ver="${GITHUB_REF_NAME#v}"
+          cargo build --release --target "${{ matrix.target }}"
+          mkdir -p stage dist
+          cp "target/${{ matrix.target }}/release/reproof${{ matrix.ext }}" "stage/"
+          cp LICENSE README.md stage/
+          if [ "${{ matrix.ext }}" = ".exe" ]; then
+            7z a "dist/reproof_${ver}_${{ matrix.name }}.zip" ./stage/*
+          else
+            tar -C stage -czf "dist/reproof_${ver}_${{ matrix.name }}.tar.gz" reproof LICENSE README.md
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate checksums
+        run: |
+          cd artifacts
+          sha256sum reproof_* > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/reproof_*
+            artifacts/SHA256SUMS

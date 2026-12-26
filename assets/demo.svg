@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 350" width="880" height="350">
+  <rect width="880" height="350" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <rect width="880" height="36" rx="10" fill="#161b22"/>
+  <rect y="26" width="880" height="10" fill="#161b22"/>
+  <line x1="0" y1="36" x2="880" y2="36" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="18" r="6" fill="#ff5f56"/>
+  <circle cx="42" cy="18" r="6" fill="#ffbd2e"/>
+  <circle cx="62" cy="18" r="6" fill="#27c93f"/>
+  <text x="440" y="23" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12">reproof diff --fail-on high app-v1 app-v2</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13">
+    <text x="26" y="68" fill="#7ee787">$</text>
+    <text x="40" y="68" fill="#e6edf3">reproof diff --fail-on high app-v1 app-v2</text>
+    <text x="26" y="102" fill="#e6edf3" font-weight="600">reproof diff  <tspan fill="#f85149">[HIGH]</tspan></text>
+    <text x="38" y="124" fill="#8b949e">old: app-v1 (7.4 MB, 9b2d4c18a30e771f)</text>
+    <text x="38" y="146" fill="#8b949e">new: app-v2 (7.5 MB, 3c8f11de90a452b0)</text>
+    <text x="38" y="168" fill="#8b949e">fmt: ELF64 / x86_64</text>
+    <text x="38" y="206" fill="#c9d1d9">[<tspan fill="#f85149" font-weight="600">HIGH    </tspan>] hardening/relro-downgraded    RELRO downgraded from full to none</text>
+    <text x="38" y="228" fill="#c9d1d9">[<tspan fill="#f85149" font-weight="600">HIGH    </tspan>] imports/new-dlopen            New sensitive import: dlopen</text>
+    <text x="38" y="250" fill="#c9d1d9">[<tspan fill="#f85149" font-weight="600">HIGH    </tspan>] sections/new-high-entropy     New section .payload (entropy 8.00)</text>
+    <text x="38" y="272" fill="#c9d1d9">[<tspan fill="#d29922" font-weight="600">MEDIUM  </tspan>] strings/new-url               New embedded URL: https://c2.attacker.tld/beacon</text>
+    <line x1="26" y1="296" x2="854" y2="296" stroke="#21262d" stroke-width="1"/>
+    <text x="26" y="324" fill="#8b949e">summary: 4 finding(s), +1 / -0 imports, +1 url  ·  425 KB pure Rust (0 crates)</text>
+  </g>
+</svg>
