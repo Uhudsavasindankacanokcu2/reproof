@@ -404,6 +404,19 @@ pub fn compare(
         });
     }
 
+    if new.preinit_array_count > old.preinit_array_count {
+        findings.push(Finding {
+            rule_id: "hardening/preinit-array-added".to_string(),
+            severity: Severity::Critical,
+            message: format!(
+                "ELF .preinit_array count increased: {} -> {}",
+                old.preinit_array_count, new.preinit_array_count
+            ),
+            detail: "DT_PREINIT_ARRAY / SHT_PREINIT_ARRAY runs before shared-library constructors"
+                .to_string(),
+        });
+    }
+
     if new.init_array_count > old.init_array_count {
         findings.push(Finding {
             rule_id: "elf/init-array-grew".to_string(),

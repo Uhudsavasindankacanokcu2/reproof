@@ -28,6 +28,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     let coff = pe_off + 4;
     let machine = read_u16(data, coff, true).ok_or("truncated COFF machine")?;
     let num_sections = read_u16(data, coff + 2, true).ok_or("truncated section count")? as usize;
+    let pe_timestamp = read_u32(data, coff + 4, true);
     let opt_size =
         read_u16(data, coff + 16, true).ok_or("truncated optional header size")? as usize;
 
@@ -248,7 +249,9 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         compiler: None,
         go_deps: std::collections::BTreeMap::new(),
         init_array_count: 0,
+        preinit_array_count: 0,
         ifunc_count: 0,
+        pe_timestamp,
         overlay_bytes,
         packers,
         pdb_path,

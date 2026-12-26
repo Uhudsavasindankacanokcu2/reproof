@@ -16,14 +16,15 @@ use std::time::Instant;
 use diff::Severity;
 use output::ScanEntry;
 
-const VERSION: &str = "1.3.0";
+const VERSION: &str = "1.4.0";
 
 const USAGE: &str = "\
-reproof - zero-dependency binary supply-chain diff and hardening verifier
+reproof - binary supply-chain diff, hardening, and reproducibility verifier
 
 Usage:
   reproof inspect [--format table|json] [--slice arch] <binary>
   reproof diff [flags] <old-binary> <new-binary>
+  reproof repro [--format table|json] [--slice arch] <build-a> <build-b>
   reproof baseline [--slice arch] [--out path] <binary>
   reproof verify [flags] <baseline.json> <binary>
   reproof scan [--format table|json] [--fail-on sev] <dir>
@@ -50,6 +51,7 @@ fn main() {
     let code = match args[0].as_str() {
         "inspect" => cmd_inspect(&args[1..]),
         "diff" => cmd_diff(&args[1..]),
+        "repro" => cmd_repro(&args[1..]),
         "baseline" => cmd_baseline(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "scan" => cmd_scan(&args[1..]),
@@ -70,6 +72,248 @@ fn main() {
     if code != 0 {
         process::exit(code);
     }
+}
+
+fn cmd_repro(args: &[String]) -> i32 {
+    let mut fmt = "table".to_string();
+    let mut slice: Option<String> = None;
+    let mut paths: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--format" | "-f" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("reproof: --format requires a value");
+                    return 2;
+                };
+                fmt = v.to_ascii_lowercase();
+                i += 2;
+            }
+            "--slice" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("reproof: --slice requires an arch");
+                    return 2;
+                };
+                slice = Some(v.clone());
+                i += 2;
+            }
+            p => {
+                paths.push(p.to_string());
+                i += 1;
+            }
+        }
+    }
+    if paths.len() != 2 {
+        eprintln!(
+            "reproof: usage: reproof repro [--format table|json] [--slice arch] <build-a> <build-b>"
+        );
+        return 2;
+    }
+    let data_a = match fs::read(&paths[0]) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("reproof: read {}: {e}", paths[0]);
+            return 1;
+        }
+    };
+    let data_b = match fs::read(&paths[1]) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("reproof: read {}: {e}", paths[1]);
+            return 1;
+        }
+    };
+    let rep_a = match format::parse_with_slice(&data_a, slice.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("reproof: {}: {e}", paths[0]);
+            return 1;
+        }
+    };
+    let rep_b = match format::parse_with_slice(&data_b, slice.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("reproof: {}: {e}", paths[1]);
+            return 1;
+        }
+    };
+
+    let (reproducible, reasons) = evaluate_reproducibility(&rep_a, &rep_b);
+    let verdict = if reproducible {
+        "VERIFIED_REPRODUCIBLE"
+    } else {
+        "NON_REPRODUCIBLE"
+    };
+
+    if fmt == "json" {
+        let reasons_json: Vec<String> = reasons
+            .iter()
+            .map(|(k, d)| {
+                format!(
+                    "{{\"kind\":{},\"detail\":{}}}",
+                    output::json_escape(k),
+                    output::json_escape(d)
+                )
+            })
+            .collect();
+        println!(
+            "{{\"verdict\":{},\"reproducible\":{},\"format\":{},\"arch\":{},\"a_sha256\":{},\"b_sha256\":{},\"a_size\":{},\"b_size\":{},\"differences\":[{}]}}",
+            output::json_escape(verdict),
+            reproducible,
+            output::json_escape(&rep_b.format),
+            output::json_escape(&rep_b.arch),
+            output::json_escape(&rep_a.sha256),
+            output::json_escape(&rep_b.sha256),
+            rep_a.size,
+            rep_b.size,
+            reasons_json.join(",")
+        );
+    } else {
+        println!("reproof repro  [{verdict}]");
+        println!(
+            "  a: {} ({} bytes, {})",
+            paths[0],
+            rep_a.size,
+            &rep_a.sha256[..16.min(rep_a.sha256.len())]
+        );
+        println!(
+            "  b: {} ({} bytes, {})",
+            paths[1],
+            rep_b.size,
+            &rep_b.sha256[..16.min(rep_b.sha256.len())]
+        );
+        println!("  fmt: {} / {}", rep_b.format, rep_b.arch);
+        if reproducible {
+            println!("  bit-for-bit identical");
+        } else {
+            for (k, d) in &reasons {
+                println!("  diff [{k}] {d}");
+            }
+        }
+    }
+
+    if reproducible {
+        0
+    } else {
+        1
+    }
+}
+
+fn evaluate_reproducibility(
+    a: &format::BinaryReport,
+    b: &format::BinaryReport,
+) -> (bool, Vec<(String, String)>) {
+    if a.sha256 == b.sha256 {
+        return (true, Vec::new());
+    }
+    let mut diffs = Vec::new();
+    if a.size != b.size {
+        diffs.push((
+            "size".to_string(),
+            format!("{} -> {} bytes", a.size, b.size),
+        ));
+    }
+    if a.build_id != b.build_id {
+        diffs.push((
+            "elf/build-id".to_string(),
+            format!(
+                "{} -> {}",
+                a.build_id.as_deref().unwrap_or("none"),
+                b.build_id.as_deref().unwrap_or("none")
+            ),
+        ));
+    }
+    if a.uuid != b.uuid {
+        diffs.push((
+            "macho/uuid".to_string(),
+            format!(
+                "{} -> {}",
+                a.uuid.as_deref().unwrap_or("none"),
+                b.uuid.as_deref().unwrap_or("none")
+            ),
+        ));
+    }
+    if a.pe_timestamp != b.pe_timestamp {
+        let fmt_ts = |t: Option<u32>| match t {
+            Some(v) => format!("0x{v:08x}"),
+            None => "none".to_string(),
+        };
+        diffs.push((
+            "pe/timestamp".to_string(),
+            format!("{} -> {}", fmt_ts(a.pe_timestamp), fmt_ts(b.pe_timestamp)),
+        ));
+    }
+    if a.pdb_path != b.pdb_path {
+        diffs.push((
+            "pe/pdb-path".to_string(),
+            format!(
+                "{} -> {}",
+                a.pdb_path.as_deref().unwrap_or("none"),
+                b.pdb_path.as_deref().unwrap_or("none")
+            ),
+        ));
+    }
+    if a.compiler != b.compiler {
+        diffs.push((
+            "compiler".to_string(),
+            format!(
+                "{} -> {}",
+                a.compiler.as_deref().unwrap_or("unknown"),
+                b.compiler.as_deref().unwrap_or("unknown")
+            ),
+        ));
+    }
+    if a.hardening.code_signed != b.hardening.code_signed
+        || a.hardening.team_id != b.hardening.team_id
+        || a.hardening.pe_signer != b.hardening.pe_signer
+    {
+        diffs.push((
+            "signature".to_string(),
+            format!(
+                "signed {:?}->{:?}, team {:?}->{:?}, pe_signer {:?}->{:?}",
+                a.hardening.code_signed,
+                b.hardening.code_signed,
+                a.hardening.team_id,
+                b.hardening.team_id,
+                a.hardening.pe_signer,
+                b.hardening.pe_signer
+            ),
+        ));
+    }
+    let a_secs: std::collections::BTreeMap<&str, &format::SectionInfo> =
+        a.sections.iter().map(|s| (s.name.as_str(), s)).collect();
+    let b_secs: std::collections::BTreeMap<&str, &format::SectionInfo> =
+        b.sections.iter().map(|s| (s.name.as_str(), s)).collect();
+    for (name, sa) in &a_secs {
+        match b_secs.get(name) {
+            Some(sb) if sa.sha256 != sb.sha256 || sa.size != sb.size => {
+                diffs.push((
+                    "section".to_string(),
+                    format!(
+                        "{name}: size {} -> {}, sha256 {} -> {}",
+                        sa.size,
+                        sb.size,
+                        &sa.sha256[..12.min(sa.sha256.len())],
+                        &sb.sha256[..12.min(sb.sha256.len())]
+                    ),
+                ));
+            }
+            None => diffs.push(("section".to_string(), format!("{name}: removed"))),
+            _ => {}
+        }
+    }
+    for name in b_secs.keys() {
+        if !a_secs.contains_key(name) {
+            diffs.push(("section".to_string(), format!("{name}: added")));
+        }
+    }
+    if diffs.is_empty() {
+        diffs.push((
+            "bytes".to_string(),
+            "header, padding, or metadata bytes differ outside mapped sections".to_string(),
+        ));
+    }
+    (false, diffs)
 }
 
 fn cmd_inspect(args: &[String]) -> i32 {
@@ -858,5 +1102,31 @@ mod tests {
             format::gobuild::compare_compiler_version("go1.23.0", "go1.24.2"),
             std::cmp::Ordering::Less
         );
+    }
+
+    #[test]
+    fn repro_verdict_and_preinit_array() {
+        let mut a = format::parse(&synth::build_elf64_full(true, None, true, true, true)).unwrap();
+        let (ok, diffs) = evaluate_reproducibility(&a, &a);
+        assert!(ok && diffs.is_empty());
+
+        let mut b = a.clone();
+        b.sha256 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff".to_string();
+        b.build_id = Some("deadbeef".to_string());
+        b.pe_timestamp = Some(0x676d_0001);
+        b.preinit_array_count = 1;
+        a.preinit_array_count = 0;
+
+        let (ok2, diffs2) = evaluate_reproducibility(&a, &b);
+        assert!(!ok2);
+        assert!(diffs2.iter().any(|(k, _)| k == "elf/build-id"));
+        assert!(diffs2.iter().any(|(k, _)| k == "pe/timestamp"));
+
+        let rep = diff::compare("a", "b", &a, &b);
+        assert_eq!(rep.max_severity, Severity::Critical);
+        assert!(rep
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "hardening/preinit-array-added"));
     }
 }

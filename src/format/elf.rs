@@ -18,6 +18,7 @@ const SHT_DYNAMIC: u32 = 6;
 const SHT_NOTE: u32 = 7;
 const SHT_DYNSYM: u32 = 11;
 const SHT_INIT_ARRAY: u32 = 14;
+const SHT_PREINIT_ARRAY: u32 = 16;
 const SHT_GNU_VERNEED: u32 = 0x6fff_fffe;
 
 const STT_GNU_IFUNC: u8 = 10;
@@ -35,6 +36,8 @@ const DT_RPATH: u64 = 15;
 const DT_BIND_NOW: u64 = 24;
 const DT_RUNPATH: u64 = 29;
 const DT_FLAGS: u64 = 30;
+const DT_PREINIT_ARRAY: u64 = 32;
+const DT_PREINIT_ARRAYSZ: u64 = 33;
 const DF_BIND_NOW: u64 = 0x8;
 const DT_FLAGS_1: u64 = 0x6fff_fffb;
 const DF_1_NOW: u64 = 0x1;
@@ -193,6 +196,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     let mut build_id: Option<String> = None;
     let mut cfi: Option<bool> = None;
     let mut init_array_count: usize = 0;
+    let mut preinit_array_count: usize = 0;
     let mut ifunc_count: usize = 0;
     let mut symbol_versions = BTreeSet::new();
 
@@ -224,6 +228,13 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
             let entry_sz = (bits / 8) as u64;
             if let Some(count) = s.size.checked_div(entry_sz) {
                 init_array_count = init_array_count.saturating_add(count as usize);
+            }
+        }
+
+        if s.sh_type == SHT_PREINIT_ARRAY && s.size > 0 {
+            let entry_sz = (bits / 8) as u64;
+            if let Some(count) = s.size.checked_div(entry_sz) {
+                preinit_array_count = preinit_array_count.saturating_add(count as usize);
             }
         }
 
@@ -310,6 +321,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
                 &mut libraries,
                 &mut rpaths,
                 &mut bind_now,
+                &mut preinit_array_count,
             );
         }
     }
@@ -333,6 +345,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
                     &mut libraries,
                     &mut rpaths,
                     &mut bind_now,
+                    &mut preinit_array_count,
                 );
             }
         }
@@ -370,7 +383,9 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         compiler: None,
         go_deps: std::collections::BTreeMap::new(),
         init_array_count,
+        preinit_array_count,
         ifunc_count,
+        pe_timestamp: None,
         overlay_bytes: 0,
         packers,
         pdb_path: None,
@@ -458,6 +473,7 @@ fn parse_notes(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_dynamic(
     dyn_data: &[u8],
     dynstr: &[u8],
@@ -466,6 +482,7 @@ fn parse_dynamic(
     libraries: &mut BTreeSet<String>,
     rpaths: &mut BTreeSet<String>,
     bind_now: &mut bool,
+    preinit_array_count: &mut usize,
 ) {
     let step = if bits == 64 { 16 } else { 8 };
     let mut pos = 0usize;
@@ -507,6 +524,17 @@ fn parse_dynamic(
             }
             DT_FLAGS_1 if val & DF_1_NOW != 0 => {
                 *bind_now = true;
+            }
+            DT_PREINIT_ARRAY if val != 0 && *preinit_array_count == 0 => {
+                *preinit_array_count = 1;
+            }
+            DT_PREINIT_ARRAYSZ if val > 0 => {
+                let entry_sz = (bits / 8) as u64;
+                if let Some(count) = val.checked_div(entry_sz) {
+                    if (count as usize) > *preinit_array_count {
+                        *preinit_array_count = count as usize;
+                    }
+                }
             }
             _ => {}
         }

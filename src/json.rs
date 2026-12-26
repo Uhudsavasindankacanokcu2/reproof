@@ -259,7 +259,7 @@ pub fn to_baseline_json(r: &BinaryReport) -> String {
         .collect();
 
     format!(
-        "{{\"schema\":\"reproof-baseline/v1\",\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"slices\":{},\"fat_asymmetry\":{},\"interp\":{},\"build_id\":{},\"uuid\":{},\"min_os\":{},\"symbol_versions\":{},\"max_glibc\":{},\"compiler\":{},\"go_deps\":{{{}}},\"init_array_count\":{},\"ifunc_count\":{},\"overlay_bytes\":{},\"packers\":{},\"pdb_path\":{},\"hardening\":{{\"pie\":{},\"nx\":{},\"relro\":{},\"stack_canary\":{},\"fortify\":{},\"cfi\":{},\"code_signed\":{},\"adhoc_signed\":{},\"hardened_runtime\":{},\"signing_id\":{},\"team_id\":{},\"pe_signer\":{},\"entitlements\":{},\"cfg\":{},\"high_entropy_va\":{},\"rwx_sections\":{}}},\"libraries\":{},\"rpaths\":{},\"imports\":{},\"exports\":{},\"sections\":[{}],\"strings\":{{\"urls\":{},\"ips\":{},\"suspicious\":{}}}}}\n",
+        "{{\"schema\":\"reproof-baseline/v1\",\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"slices\":{},\"fat_asymmetry\":{},\"interp\":{},\"build_id\":{},\"uuid\":{},\"min_os\":{},\"symbol_versions\":{},\"max_glibc\":{},\"compiler\":{},\"go_deps\":{{{}}},\"init_array_count\":{},\"preinit_array_count\":{},\"ifunc_count\":{},\"pe_timestamp\":{},\"overlay_bytes\":{},\"packers\":{},\"pdb_path\":{},\"hardening\":{{\"pie\":{},\"nx\":{},\"relro\":{},\"stack_canary\":{},\"fortify\":{},\"cfi\":{},\"code_signed\":{},\"adhoc_signed\":{},\"hardened_runtime\":{},\"signing_id\":{},\"team_id\":{},\"pe_signer\":{},\"entitlements\":{},\"cfg\":{},\"high_entropy_va\":{},\"rwx_sections\":{}}},\"libraries\":{},\"rpaths\":{},\"imports\":{},\"exports\":{},\"sections\":[{}],\"strings\":{{\"urls\":{},\"ips\":{},\"suspicious\":{}}}}}\n",
         json_escape(&r.format),
         json_escape(&r.arch),
         r.bits,
@@ -277,7 +277,12 @@ pub fn to_baseline_json(r: &BinaryReport) -> String {
         fmt_opt_str(&r.compiler),
         go_deps_json.join(","),
         r.init_array_count,
+        r.preinit_array_count,
         r.ifunc_count,
+        match r.pe_timestamp {
+            Some(ts) => ts.to_string(),
+            None => "null".to_string(),
+        },
         r.overlay_bytes,
         fmt_str_iter(r.packers.iter()),
         fmt_opt_str(&r.pdb_path),
@@ -428,10 +433,18 @@ pub fn from_baseline_json(raw: &str) -> Result<BinaryReport, String> {
             .get("init_array_count")
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as usize,
+        preinit_array_count: root
+            .get("preinit_array_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
         ifunc_count: root
             .get("ifunc_count")
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as usize,
+        pe_timestamp: root
+            .get("pe_timestamp")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32),
         overlay_bytes: root
             .get("overlay_bytes")
             .and_then(|v| v.as_u64())

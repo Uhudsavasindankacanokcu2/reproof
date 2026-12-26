@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -33,6 +34,12 @@ jobs:
           else
             ./target/release/reproof test
           fi
+
+  formula:
+    name: Homebrew formula
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
       - name: Check Homebrew formula syntax
-        if: runner.os == 'macOS' || runner.os == 'Linux'
         run: ruby -c Formula/reproof.rb

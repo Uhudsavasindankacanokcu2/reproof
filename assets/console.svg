@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 276" width="920" height="276">
+  <rect x="1" y="1" width="918" height="274" rx="12" fill="#120e0d" stroke="#3c261d" stroke-width="1.5"/>
+  <text x="28" y="34" fill="#FB923C" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700">SECTION ENTROPY &amp; SUPPLY-CHAIN SIGNAL MAP</text>
+  <text x="892" y="34" text-anchor="end" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">reproof diff --format html · zero crates</text>
+
+  <!-- Left column: hardening matrix -->
+  <rect x="28" y="54" width="416" height="192" rx="10" fill="#171211" stroke="#33221c" stroke-width="1.2"/>
+  <text x="48" y="80" fill="#E2E8F0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Hardening &amp; Provenance Checks</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5">
+    <text x="48" y="108" fill="#94A3B8">ELF64   </text><text x="128" y="108" fill="#7DD3FC">PIE · RELRO · CET/BTI · GLIBC · PREINIT_ARRAY</text>
+    <text x="48" y="132" fill="#94A3B8">Mach-O  </text><text x="128" y="132" fill="#7DD3FC">Team ID · Entitlements · Chained Fixups · Fat</text>
+    <text x="48" y="156" fill="#94A3B8">PE32+   </text><text x="128" y="156" fill="#7DD3FC">Authenticode CN · TimeDateStamp · CFG · RWX</text>
+    <text x="48" y="180" fill="#94A3B8">Build   </text><text x="128" y="180" fill="#FB923C">Go buildinf · rustc version · module drift</text>
+    <text x="48" y="204" fill="#94A3B8">Repro   </text><text x="128" y="204" fill="#34D399">Build-ID · UUID · PDB · per-section SHA-256</text>
+    <text x="48" y="228" fill="#94A3B8">Policy  </text><text x="128" y="228" fill="#CBD5E1">.reproof.toml · SARIF 2.1.0 · GitHub Action</text>
+  </g>
+
+  <!-- Right column: Shannon entropy bars (real values from reproof inspect ~/.local/bin/unleak) -->
+  <rect x="466" y="54" width="426" height="192" rx="10" fill="#11151b" stroke="#24303d" stroke-width="1.2"/>
+  <text x="486" y="80" fill="#E2E8F0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Shannon Entropy (unleak arm64, live)</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5">
+    <text x="486" y="110" fill="#CBD5E1">__TEXT.__text</text>
+    <rect x="652" y="99" width="170" height="11" rx="3" fill="#1e293b"/><rect x="652" y="99" width="138" height="11" rx="3" fill="#EA580C"/>
+    <text x="832" y="110" fill="#FB923C">6.52</text>
+
+    <text x="486" y="138" fill="#CBD5E1">__TEXT.__rodata</text>
+    <rect x="652" y="127" width="170" height="11" rx="3" fill="#1e293b"/><rect x="652" y="127" width="123" height="11" rx="3" fill="#38BDF8"/>
+    <text x="832" y="138" fill="#7DD3FC">5.80</text>
+
+    <text x="486" y="166" fill="#CBD5E1">__TEXT.__gopclntab</text>
+    <rect x="652" y="155" width="170" height="11" rx="3" fill="#1e293b"/><rect x="652" y="155" width="117" height="11" rx="3" fill="#38BDF8"/>
+    <text x="832" y="166" fill="#7DD3FC">5.53</text>
+
+    <text x="486" y="194" fill="#CBD5E1">__DATA.__go_buildinfo</text>
+    <rect x="652" y="183" width="170" height="11" rx="3" fill="#1e293b"/><rect x="652" y="183" width="116" height="11" rx="3" fill="#F59E0B"/>
+    <text x="832" y="194" fill="#FCD34D">5.45</text>
+
+    <text x="486" y="222" fill="#CBD5E1">__DATA_CONST.__go_type</text>
+    <rect x="652" y="211" width="170" height="11" rx="3" fill="#1e293b"/><rect x="652" y="211" width="100" height="11" rx="3" fill="#22C55E"/>
+    <text x="832" y="222" fill="#86EFAC">4.71</text>
+  </g>
+</svg>
