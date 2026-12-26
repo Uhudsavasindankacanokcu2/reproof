@@ -2,8 +2,10 @@
 
 Zero-dependency binary supply-chain diff and hardening verifier for ELF, Mach-O (including Universal Fat), and PE binaries. Pure Rust stdlib (`587 KB` stripped release binary, zero crates, zero `unsafe`).
 
+[![GitHub Stars](https://img.shields.io/github/stars/Uhudsavasindankacanokcu2/reproof?style=flat&logo=github)](https://github.com/Uhudsavasindankacanokcu2/reproof/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/Uhudsavasindankacanokcu2/reproof/total?style=flat)](https://github.com/Uhudsavasindankacanokcu2/reproof/releases)
+[![Release](https://img.shields.io/github/v/release/Uhudsavasindankacanokcu2/reproof?style=flat)](https://github.com/Uhudsavasindankacanokcu2/reproof/releases)
 [![CI](https://github.com/Uhudsavasindankacanokcu2/reproof/actions/workflows/ci.yml/badge.svg)](https://github.com/Uhudsavasindankacanokcu2/reproof/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Uhudsavasindankacanokcu2/reproof)](https://github.com/Uhudsavasindankacanokcu2/reproof/releases)
 [![Rust](https://img.shields.io/badge/rust-std%20only-orange?logo=rust)](Cargo.toml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -106,6 +108,33 @@ ok  elapsed: 0.337ms
 ```
 
 Measured on Apple M2 (`darwin/arm64`, stripped release binary `587 KB`): full end-to-end ELF64 + Mach-O/Fat + PE32+ + baseline/policy self-test finishes in `0.34 ms`, and inspecting itself parses `14` sections and `78` chained-fixup imports in one pass.
+
+## Common use cases
+
+- **Catch unintended GLIBC version bumps before shipping Linux binaries:** enforce `max_glibc = "2.35"` in `.reproof.toml` so builds stay compatible with Ubuntu 22.04 / Debian 12 instead of breaking users at runtime.
+- **Audit stripped macOS arm64 binaries for signing & import drift:** recover imports directly from `LC_DYLD_CHAINED_FIXUPS`, detect Apple Team ID or `signing_id` changes, and catch Universal Fat slice hardening asymmetries.
+- **Detect Windows PE re-signing & packer regressions in CI:** flag Authenticode signer CN swaps (`hardening/pe-signer-changed`), new RWX sections, UPX/VMProtect/Themida signatures, and trailing overlay growth, uploading results via SARIF 2.1.0 to GitHub Code Scanning.
+
+## Related zero-dependency security tools
+
+Install any tool via `brew tap Uhudsavasindankacanokcu2/tap`:
+
+| Tool | Purpose | Stack |
+| --- | --- | --- |
+| [unleak](https://github.com/Uhudsavasindankacanokcu2/unleak) | Local secret, PII, and stdio/HTTP MCP firewall for AI coding agents | Go (stdlib) |
+| [unphone](https://github.com/Uhudsavasindankacanokcu2/unphone) | CLI egress monitor, telemetry snitch, and encrypted DoH/DoT DNS sinkhole | Go (stdlib) |
+| [reproof](https://github.com/Uhudsavasindankacanokcu2/reproof) | Binary supply-chain diff & hardening verifier for ELF, Mach-O/Fat, PE | Rust (stdlib) |
+| [airghost](https://github.com/Uhudsavasindankacanokcu2/airghost) | Zero-root LAN, Tuya IoT, UPnP IGD, and hidden camera scanner | Go (stdlib) |
+
+## Star History
+
+<a href="https://star-history.com/#Uhudsavasindankacanokcu2/reproof&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Uhudsavasindankacanokcu2/reproof&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Uhudsavasindankacanokcu2/reproof&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Uhudsavasindankacanokcu2/reproof&type=Date" />
+ </picture>
+</a>
 
 ## License
 
