@@ -7,18 +7,18 @@ class Reproof < Formula
   on_macos do
     on_arm do
       url "https://github.com/Uhudsavasindankacanokcu2/reproof/releases/download/v#{version}/reproof_#{version}_darwin_arm64.tar.gz"
-      sha256 "0a24e456966d479191079b85a1c4857b1e817fd25e884e7fee4b37db444e32cd"
+      sha256 "c7f78681eef61bc4f164c49f47e8574cdf75f60325f9f8e68f9db23510dcb0b3"
     end
     on_intel do
       url "https://github.com/Uhudsavasindankacanokcu2/reproof/releases/download/v#{version}/reproof_#{version}_darwin_amd64.tar.gz"
-      sha256 "7d861694cd72548d0ed3773f15214b1eec1804e0d9151ebf9b7416ee55f2865d"
+      sha256 "acf55ab692c1e25a2865803d548d3a89610596e6d28c769459ebd3588297522e"
     end
   end
 
   on_linux do
     on_intel do
       url "https://github.com/Uhudsavasindankacanokcu2/reproof/releases/download/v#{version}/reproof_#{version}_linux_amd64.tar.gz"
-      sha256 "8029acc071d46a5535acc36f5c6702097201652d068a58e8cc07031934a5970a"
+      sha256 "11e980390752171f59aea85b4ea6a0059daa578d8c787df56e99346d82e41bc9"
     end
   end
 
