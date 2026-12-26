@@ -200,6 +200,22 @@ pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
     if let Some(pdb) = &r.pdb_path {
         s.push_str(&format!("pdb:      {pdb}\n"));
     }
+    if let Some(dl) = &r.debuglink {
+        s.push_str(&format!("debuglnk: {dl}\n"));
+    }
+    if let Some(repro) = r.pe_repro {
+        s.push_str(&format!("pe-repro: {}\n", if repro { "yes" } else { "no" }));
+    }
+    if let Some(enc) = r.macho_encrypted {
+        s.push_str(&format!(
+            "cryptid:  {}\n",
+            if enc { "ENCRYPTED" } else { "decrypted" }
+        ));
+    }
+    if !r.linker_options.is_empty() {
+        let opts: Vec<&str> = r.linker_options.iter().map(|x| x.as_str()).collect();
+        s.push_str(&format!("linkopts: {}\n", opts.join(" ")));
+    }
     s.push_str(&format!(
         "counts:   {} sections, {} libs, {} imports, {} exports, {} ifunc, {} init_array, {} urls\n",
         r.sections.len(),

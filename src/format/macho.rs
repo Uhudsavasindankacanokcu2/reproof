@@ -21,6 +21,9 @@ const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_UUID: u32 = 0x1b;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
+const LC_ENCRYPTION_INFO: u32 = 0x21;
+const LC_ENCRYPTION_INFO_64: u32 = 0x2c;
+const LC_LINKER_OPTION: u32 = 0x2d;
 const LC_RPATH: u32 = 0x8000_001c;
 const LC_BUILD_VERSION: u32 = 0x32;
 const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
@@ -153,6 +156,7 @@ fn detect_fat_asymmetry(slices: &[BinaryReport]) -> Vec<String> {
     check_bool("adhoc_signed", &|s| s.hardening.adhoc_signed, &mut out);
     check_bool("pie", &|s| s.hardening.pie, &mut out);
     check_bool("nx", &|s| s.hardening.nx, &mut out);
+    check_bool("macho_encrypted", &|s| s.macho_encrypted, &mut out);
 
     let rwx_diff: BTreeSet<bool> = slices
         .iter()
@@ -216,6 +220,8 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
     let mut has_canary = false;
     let mut uuid: Option<String> = None;
     let mut min_os: Option<String> = None;
+    let mut macho_encrypted: Option<bool> = None;
+    let mut linker_options = BTreeSet::new();
 
     let mut dbg_info: &[u8] = &[];
     let mut dbg_abbrev: &[u8] = &[];
@@ -364,6 +370,29 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
                     uuid = Some(format_uuid(u));
                 }
             }
+            LC_ENCRYPTION_INFO | LC_ENCRYPTION_INFO_64 if cmdsz >= 20 => {
+                let cryptid = read_u32(data, off + 16, le).unwrap_or(0);
+                macho_encrypted = Some(cryptid != 0);
+            }
+            LC_LINKER_OPTION if cmdsz >= 12 => {
+                let count = read_u32(data, off + 8, le).unwrap_or(0) as usize;
+                let mut p = off + 12;
+                let end = off + cmdsz;
+                for _ in 0..count.min(32) {
+                    if p >= end {
+                        break;
+                    }
+                    if let Some(opt) = read_cstr(&data[..end], p) {
+                        let step = opt.len() + 1;
+                        if !opt.is_empty() {
+                            linker_options.insert(opt);
+                        }
+                        p = p.saturating_add(step);
+                    } else {
+                        break;
+                    }
+                }
+            }
             LC_BUILD_VERSION if cmdsz >= 24 => {
                 let platform = read_u32(data, off + 8, le).unwrap_or(0);
                 let minos = read_u32(data, off + 12, le).unwrap_or(0);
@@ -437,6 +466,10 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
         } else {
             None
         },
+        debuglink: None,
+        pe_repro: None,
+        macho_encrypted,
+        linker_options,
         go_deps: std::collections::BTreeMap::new(),
         init_array_count: 0,
         preinit_array_count: 0,

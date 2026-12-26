@@ -203,6 +203,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     let mut dbg_abbrev: &[u8] = &[];
     let mut dbg_str: &[u8] = &[];
     let mut dbg_line_str: &[u8] = &[];
+    let mut debuglink: Option<String> = None;
 
     for s in &raw_secs {
         let name = read_cstr(shstrtab, s.name_off as usize).unwrap_or_default();
@@ -217,6 +218,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
                     ".debug_abbrev" => dbg_abbrev = body,
                     ".debug_str" => dbg_str = body,
                     ".debug_line_str" => dbg_line_str = body,
+                    ".gnu_debuglink" => debuglink = parse_gnu_debuglink(body, le),
                     _ => {}
                 }
                 let writable = (s.flags & SHF_WRITE) != 0;
@@ -399,6 +401,10 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         max_glibc,
         compiler: None,
         dwarf_producer,
+        debuglink,
+        pe_repro: None,
+        macho_encrypted: None,
+        linker_options: BTreeSet::new(),
         go_deps: std::collections::BTreeMap::new(),
         init_array_count,
         preinit_array_count,
@@ -424,6 +430,19 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         },
         strings: Default::default(),
     })
+}
+
+fn parse_gnu_debuglink(body: &[u8], le: bool) -> Option<String> {
+    let fname = read_cstr(body, 0)?;
+    if fname.is_empty() {
+        return None;
+    }
+    let aligned = (fname.len() + 1 + 3) & !3;
+    if let Some(crc) = read_u32(body, aligned, le) {
+        Some(format!("{fname} (crc32=0x{crc:08x})"))
+    } else {
+        Some(fname)
+    }
 }
 
 fn parse_notes(

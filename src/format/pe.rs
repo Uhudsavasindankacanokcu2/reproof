@@ -190,17 +190,22 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         }
     }
 
-    // Debug directory CodeView RSDS PDB path.
+    // Debug directory CodeView RSDS PDB path + IMAGE_DEBUG_TYPE_REPRO (type 16).
     let mut pdb_path: Option<String> = None;
+    let mut pe_repro: Option<bool> = None;
     if dbg_rva > 0 && dbg_sz >= 28 {
         if let Some(doff) = rva_to_off(dbg_rva) {
+            pe_repro = Some(false);
             let count = (dbg_sz as usize / 28).min(16);
             for i in 0..count {
                 let entry = doff + i * 28;
                 let dtype = read_u32(data, entry + 12, true).unwrap_or(0);
                 let sz_data = read_u32(data, entry + 16, true).unwrap_or(0) as usize;
                 let ptr_raw = read_u32(data, entry + 24, true).unwrap_or(0) as usize;
-                if dtype == 2
+                if dtype == 16 {
+                    pe_repro = Some(true);
+                } else if dtype == 2
+                    && pdb_path.is_none()
                     && sz_data >= 25
                     && ptr_raw + 25 <= data.len()
                     && data.get(ptr_raw..ptr_raw + 4) == Some(b"RSDS")
@@ -208,7 +213,6 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
                     if let Some(p) = read_cstr(data, ptr_raw + 24) {
                         if !p.is_empty() {
                             pdb_path = Some(p);
-                            break;
                         }
                     }
                 }
@@ -248,6 +252,10 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         max_glibc: None,
         compiler: None,
         dwarf_producer: None,
+        debuglink: None,
+        pe_repro,
+        macho_encrypted: None,
+        linker_options: BTreeSet::new(),
         go_deps: std::collections::BTreeMap::new(),
         init_array_count: 0,
         preinit_array_count: 0,

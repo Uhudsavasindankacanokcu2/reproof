@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0 - 2026-12-26
+
+- Added Mach-O `LC_ENCRYPTION_INFO` / `LC_ENCRYPTION_INFO_64` (`cryptid != 0`, including Fat slice asymmetry detection) and `LC_LINKER_OPTION` parsing in `src/format/macho.rs`.
+- Added ELF `.gnu_debuglink` (filename + CRC32) parsing in `src/format/elf.rs` and PE `IMAGE_DEBUG_TYPE_REPRO` (`type == 16`) deterministic build marker detection in `src/format/pe.rs`.
+- Added explicit `permissions: contents: read` in `.github/workflows/ci.yml`.
+
 ## 1.5.0 - 2026-12-26
 
 - Added bounded pure-Rust DWARF v2–v5 Compilation Unit `DW_AT_producer` extractor (`src/format/dwarf.rs`) for ELF `.debug_info` and Mach-O `__DWARF.__debug_info` sections (`DW_FORM_string`, `DW_FORM_strp`, `DW_FORM_line_strp`).

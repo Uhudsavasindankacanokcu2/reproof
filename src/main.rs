@@ -16,7 +16,7 @@ use std::time::Instant;
 use diff::Severity;
 use output::ScanEntry;
 
-const VERSION: &str = "1.5.0";
+const VERSION: &str = "1.6.0";
 
 const USAGE: &str = "\
 reproof - binary supply-chain diff, hardening, SBOM, and reproducibility verifier
@@ -1241,5 +1241,101 @@ mod tests {
         assert!(bom.contains("\"specVersion\": \"1.5\""));
         assert!(bom.contains("pkg:golang/golang.org/x/crypto@v0.31.0"));
         assert!(bom.contains("libc.so.6"));
+    }
+
+    #[test]
+    fn v16_macho_encryption_linker_opts_elf_debuglink_and_pe_repro() {
+        // 1. Synthetic Mach-O 64 with LC_ENCRYPTION_INFO_64 (cryptid=1) + LC_LINKER_OPTION.
+        let mut mo = Vec::new();
+        mo.extend_from_slice(&0xfeed_facfu32.to_le_bytes()); // MH_MAGIC_64
+        mo.extend_from_slice(&0x0100_000cu32.to_le_bytes()); // arm64
+        mo.extend_from_slice(&0u32.to_le_bytes());
+        mo.extend_from_slice(&2u32.to_le_bytes()); // MH_EXECUTE
+        mo.extend_from_slice(&2u32.to_le_bytes()); // ncmds = 2
+        let enc_sz = 24u32;
+        let opt_payload = b"-framework\0Security\0\0\0\0\0"; // 24 bytes
+        let opt_sz = 12u32 + opt_payload.len() as u32;
+        mo.extend_from_slice(&(enc_sz + opt_sz).to_le_bytes());
+        mo.extend_from_slice(&0x0020_0000u32.to_le_bytes()); // MH_PIE
+        mo.extend_from_slice(&0u32.to_le_bytes()); // reserved
+                                                   // LC_ENCRYPTION_INFO_64 (0x2c)
+        mo.extend_from_slice(&0x2cu32.to_le_bytes());
+        mo.extend_from_slice(&enc_sz.to_le_bytes());
+        mo.extend_from_slice(&0x1000u32.to_le_bytes()); // cryptoff
+        mo.extend_from_slice(&0x2000u32.to_le_bytes()); // cryptsize
+        mo.extend_from_slice(&1u32.to_le_bytes()); // cryptid = 1
+        mo.extend_from_slice(&0u32.to_le_bytes()); // pad
+                                                   // LC_LINKER_OPTION (0x2d)
+        mo.extend_from_slice(&0x2du32.to_le_bytes());
+        mo.extend_from_slice(&opt_sz.to_le_bytes());
+        mo.extend_from_slice(&2u32.to_le_bytes()); // count = 2
+        mo.extend_from_slice(opt_payload);
+        let rep_mo = format::parse(&mo).unwrap();
+        assert_eq!(rep_mo.macho_encrypted, Some(true));
+        assert!(rep_mo.linker_options.contains("-framework"));
+        assert!(rep_mo.linker_options.contains("Security"));
+
+        // 2. Synthetic ELF64 with .gnu_debuglink ("app.debug\0" padded to 12 + crc32 0xdeadbeef).
+        let mut elf = vec![0u8; 512];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // 64-bit
+        elf[5] = 1; // little endian
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        elf[18..20].copy_from_slice(&62u16.to_le_bytes()); // x86_64
+        let shoff: u64 = 256;
+        elf[40..48].copy_from_slice(&shoff.to_le_bytes());
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes()); // shentsize
+        elf[60..62].copy_from_slice(&3u16.to_le_bytes()); // shnum = 3 (null, .shstrtab, .gnu_debuglink)
+        elf[62..64].copy_from_slice(&1u16.to_le_bytes()); // shstrndx = 1
+                                                          // .shstrtab at offset 128
+        let shstr = b"\0.shstrtab\0.gnu_debuglink\0";
+        elf[128..128 + shstr.len()].copy_from_slice(shstr);
+        // .gnu_debuglink at offset 192
+        let mut dl = Vec::new();
+        dl.extend_from_slice(b"app.debug\0\0\0"); // 12 bytes (4-byte aligned)
+        dl.extend_from_slice(&0xdead_beefu32.to_le_bytes());
+        elf[192..192 + dl.len()].copy_from_slice(&dl);
+        // Section header 1: .shstrtab
+        let sh1 = 256 + 64;
+        elf[sh1..sh1 + 4].copy_from_slice(&1u32.to_le_bytes());
+        elf[sh1 + 4..sh1 + 8].copy_from_slice(&3u32.to_le_bytes());
+        elf[sh1 + 24..sh1 + 32].copy_from_slice(&128u64.to_le_bytes());
+        elf[sh1 + 32..sh1 + 40].copy_from_slice(&(shstr.len() as u64).to_le_bytes());
+        // Section header 2: .gnu_debuglink
+        let sh2 = 256 + 128;
+        elf[sh2..sh2 + 4].copy_from_slice(&11u32.to_le_bytes());
+        elf[sh2 + 4..sh2 + 8].copy_from_slice(&1u32.to_le_bytes());
+        elf[sh2 + 24..sh2 + 32].copy_from_slice(&192u64.to_le_bytes());
+        elf[sh2 + 32..sh2 + 40].copy_from_slice(&(dl.len() as u64).to_le_bytes());
+        let rep_elf = format::parse(&elf).unwrap();
+        assert_eq!(
+            rep_elf.debuglink.as_deref(),
+            Some("app.debug (crc32=0xdeadbeef)")
+        );
+
+        // 3. Synthetic PE32+ with IMAGE_DEBUG_TYPE_REPRO (type 16) in Debug Directory.
+        let mut pe = synth::build_pe64_full(false, false, 0);
+        // Append a 28-byte IMAGE_DEBUG_DIRECTORY entry at end of .text/section raw data.
+        // Locate PE header & optional header DataDirectory[6] (Debug).
+        let pe_off = u32::from_le_bytes(pe[60..64].try_into().unwrap()) as usize;
+        let opt_off = pe_off + 24;
+        // PE32+ DataDirectory starts at opt_off + 112; entry 6 is at + 112 + 48 = +160.
+        let dbg_off = pe.len();
+        let sec_tbl =
+            opt_off + u16::from_le_bytes(pe[pe_off + 20..pe_off + 22].try_into().unwrap()) as usize;
+        let sec_va = u32::from_le_bytes(pe[sec_tbl + 12..sec_tbl + 16].try_into().unwrap());
+        let sec_raw_ptr = u32::from_le_bytes(pe[sec_tbl + 20..sec_tbl + 24].try_into().unwrap());
+        let new_raw_sz = (dbg_off - sec_raw_ptr as usize + 28) as u32;
+        pe[sec_tbl + 8..sec_tbl + 12].copy_from_slice(&new_raw_sz.to_le_bytes());
+        pe[sec_tbl + 16..sec_tbl + 20].copy_from_slice(&new_raw_sz.to_le_bytes());
+        let dbg_rva = sec_va + (dbg_off as u32 - sec_raw_ptr);
+        pe[opt_off + 160..opt_off + 164].copy_from_slice(&dbg_rva.to_le_bytes());
+        pe[opt_off + 164..opt_off + 168].copy_from_slice(&28u32.to_le_bytes());
+        let mut dbg_entry = [0u8; 28];
+        dbg_entry[12..16].copy_from_slice(&16u32.to_le_bytes()); // IMAGE_DEBUG_TYPE_REPRO
+        pe.extend_from_slice(&dbg_entry);
+        let rep_pe = format::parse(&pe).unwrap();
+        assert_eq!(rep_pe.pe_repro, Some(true));
     }
 }

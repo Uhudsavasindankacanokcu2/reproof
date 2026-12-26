@@ -259,7 +259,7 @@ pub fn to_baseline_json(r: &BinaryReport) -> String {
         .collect();
 
     format!(
-        "{{\"schema\":\"reproof-baseline/v1\",\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"slices\":{},\"fat_asymmetry\":{},\"interp\":{},\"build_id\":{},\"uuid\":{},\"min_os\":{},\"symbol_versions\":{},\"max_glibc\":{},\"compiler\":{},\"dwarf_producer\":{},\"go_deps\":{{{}}},\"init_array_count\":{},\"preinit_array_count\":{},\"ifunc_count\":{},\"pe_timestamp\":{},\"overlay_bytes\":{},\"packers\":{},\"pdb_path\":{},\"hardening\":{{\"pie\":{},\"nx\":{},\"relro\":{},\"stack_canary\":{},\"fortify\":{},\"cfi\":{},\"code_signed\":{},\"adhoc_signed\":{},\"hardened_runtime\":{},\"signing_id\":{},\"team_id\":{},\"pe_signer\":{},\"entitlements\":{},\"cfg\":{},\"high_entropy_va\":{},\"rwx_sections\":{}}},\"libraries\":{},\"rpaths\":{},\"imports\":{},\"exports\":{},\"sections\":[{}],\"strings\":{{\"urls\":{},\"ips\":{},\"suspicious\":{}}}}}\n",
+        "{{\"schema\":\"reproof-baseline/v1\",\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"slices\":{},\"fat_asymmetry\":{},\"interp\":{},\"build_id\":{},\"uuid\":{},\"min_os\":{},\"symbol_versions\":{},\"max_glibc\":{},\"compiler\":{},\"dwarf_producer\":{},\"debuglink\":{},\"pe_repro\":{},\"macho_encrypted\":{},\"linker_options\":{},\"go_deps\":{{{}}},\"init_array_count\":{},\"preinit_array_count\":{},\"ifunc_count\":{},\"pe_timestamp\":{},\"overlay_bytes\":{},\"packers\":{},\"pdb_path\":{},\"hardening\":{{\"pie\":{},\"nx\":{},\"relro\":{},\"stack_canary\":{},\"fortify\":{},\"cfi\":{},\"code_signed\":{},\"adhoc_signed\":{},\"hardened_runtime\":{},\"signing_id\":{},\"team_id\":{},\"pe_signer\":{},\"entitlements\":{},\"cfg\":{},\"high_entropy_va\":{},\"rwx_sections\":{}}},\"libraries\":{},\"rpaths\":{},\"imports\":{},\"exports\":{},\"sections\":[{}],\"strings\":{{\"urls\":{},\"ips\":{},\"suspicious\":{}}}}}\n",
         json_escape(&r.format),
         json_escape(&r.arch),
         r.bits,
@@ -276,6 +276,10 @@ pub fn to_baseline_json(r: &BinaryReport) -> String {
         fmt_opt_str(&r.max_glibc),
         fmt_opt_str(&r.compiler),
         fmt_opt_str(&r.dwarf_producer),
+        fmt_opt_str(&r.debuglink),
+        fmt_opt_bool(r.pe_repro),
+        fmt_opt_bool(r.macho_encrypted),
+        fmt_str_iter(r.linker_options.iter()),
         go_deps_json.join(","),
         r.init_array_count,
         r.preinit_array_count,
@@ -420,6 +424,10 @@ pub fn from_baseline_json(raw: &str) -> Result<BinaryReport, String> {
         max_glibc: get_opt_str(root, "max_glibc"),
         compiler: get_opt_str(root, "compiler"),
         dwarf_producer: get_opt_str(root, "dwarf_producer"),
+        debuglink: get_opt_str(root, "debuglink"),
+        pe_repro: root.get("pe_repro").and_then(|v| v.as_bool()),
+        macho_encrypted: root.get("macho_encrypted").and_then(|v| v.as_bool()),
+        linker_options: get_set(root, "linker_options"),
         go_deps: {
             let mut m = BTreeMap::new();
             if let Some(obj) = root.get("go_deps").and_then(|v| v.as_obj()) {

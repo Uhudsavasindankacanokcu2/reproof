@@ -1,44 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 748" width="920" height="748">
-  <rect x="1" y="1" width="918" height="746" rx="12" fill="#120e0d" stroke="#3c261d" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 468" width="920" height="468">
+  <rect x="1" y="1" width="918" height="466" rx="12" fill="#120e0d" stroke="#3c261d" stroke-width="1.5"/>
   <rect x="1" y="1" width="918" height="38" rx="12" fill="#1b1412"/>
   <rect x="1" y="27" width="918" height="12" fill="#1b1412"/>
   <line x1="1" y1="39" x2="919" y2="39" stroke="#3c261d" stroke-width="1"/>
   <rect x="18" y="13" width="12" height="12" rx="3" fill="#EA580C" opacity="0.85"/>
-  <text x="40" y="24" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12">reproof v1.5.0  ·  inspect + CycloneDX 1.5 SBOM</text>
+  <text x="40" y="24" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12">reproof v1.6.0  ·  ELF/Mach-O/PE diff, DWARF, debuglink &amp; CycloneDX SBOM</text>
   <text x="898" y="24" text-anchor="end" fill="#EA580C" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" opacity="0.85">reproof</text>
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" xml:space="preserve">
-    <text x="26" y="64" fill="#FB923C" font-weight="700">$ reproof inspect ~/.local/bin/unhack</text>
-    <text x="26" y="84" fill="#E2E8F0">file:     ~/.local/bin/unhack</text>
+    <text x="26" y="64" fill="#FB923C" font-weight="700">$ reproof inspect ~/.local/bin/unskill</text>
+    <text x="26" y="84" fill="#E2E8F0">file:     ~/.local/bin/unskill</text>
     <text x="26" y="104" fill="#E2E8F0">format:   Mach-O 64 (arm64, 64-bit, little)</text>
-    <text x="26" y="124" fill="#94A3B8">size:     7809074 bytes</text>
-    <text x="26" y="144" fill="#94A3B8">sha256:   21f09943e54a9b2e60c25e7a98aee01ce1d1d64cbbaf309cd86f77d24b2b81de</text>
-    <text x="26" y="164" fill="#E2E8F0">uuid:     170d99b8-f7e0-3eec-a268-acc40765e586</text>
+    <text x="26" y="124" fill="#94A3B8">size:     7521106 bytes</text>
+    <text x="26" y="144" fill="#94A3B8">sha256:   851a6be06ecf08f64eb42453e1b62652c6f45d9863a7f7521f4ef7e0b8e81742</text>
+    <text x="26" y="164" fill="#E2E8F0">uuid:     c1a3b635-03ef-3298-98c7-176614e362be</text>
     <text x="26" y="184" fill="#94A3B8">min-os:   macOS 13.0 (sdk 26.2)</text>
     <text x="26" y="204" fill="#E2E8F0">compiler: go1.27.4</text>
     <text x="26" y="224" fill="#94A3B8">harden:   pie=yes nx=yes canary=NO relro=n/a cfi=n/a signed=yes adhoc=yes runtime=NO cfg=n/a</text>
     <text x="26" y="244" fill="#94A3B8">identity: signing_id=a.out team_id=-</text>
-    <text x="26" y="264" fill="#94A3B8">counts:   13 sections, 4 libs, 113 imports, 0 exports, 0 ifunc, 0 init_array, 2 urls</text>
+    <text x="26" y="264" fill="#94A3B8">counts:   13 sections, 4 libs, 105 imports, 0 exports, 0 ifunc, 0 init_array, 0 urls</text>
     <text x="26" y="284" fill="#94A3B8"></text>
-    <text x="26" y="304" fill="#94A3B8">SECTION                    SIZE  ENTROPY  FLAGS  SHA256</text>
-    <text x="26" y="324" fill="#CBD5E1"></text>
-    <text x="26" y="344" fill="#FB923C" font-weight="700">$ reproof sbom ~/.local/bin/unhack | head -n 18</text>
-    <text x="26" y="364" fill="#CBD5E1">{</text>
-    <text x="26" y="384" fill="#7DD3FC" font-weight="700">    &quot;bomFormat&quot;: &quot;CycloneDX&quot;,</text>
-    <text x="26" y="404" fill="#7DD3FC">    &quot;specVersion&quot;: &quot;1.5&quot;,</text>
-    <text x="26" y="424" fill="#CBD5E1">    &quot;version&quot;: 1,</text>
-    <text x="26" y="444" fill="#CBD5E1">    &quot;metadata&quot;: {</text>
-    <text x="26" y="464" fill="#CBD5E1">        &quot;tools&quot;: [</text>
-    <text x="26" y="484" fill="#CBD5E1">            {</text>
-    <text x="26" y="504" fill="#CBD5E1">                &quot;vendor&quot;: &quot;reproof&quot;,</text>
-    <text x="26" y="524" fill="#CBD5E1">                &quot;name&quot;: &quot;reproof&quot;,</text>
-    <text x="26" y="544" fill="#CBD5E1">                &quot;version&quot;: &quot;1.5.0&quot;</text>
-    <text x="26" y="564" fill="#CBD5E1">            }</text>
-    <text x="26" y="584" fill="#CBD5E1">        ],</text>
-    <text x="26" y="604" fill="#CBD5E1">        &quot;component&quot;: {</text>
-    <text x="26" y="624" fill="#CBD5E1">            &quot;type&quot;: &quot;application&quot;,</text>
-    <text x="26" y="644" fill="#CBD5E1">            &quot;name&quot;: &quot;unhack&quot;,</text>
-    <text x="26" y="664" fill="#CBD5E1">            &quot;hashes&quot;: [</text>
-    <text x="26" y="684" fill="#CBD5E1">                {</text>
-    <text x="26" y="704" fill="#7DD3FC">                    &quot;alg&quot;: &quot;SHA-256&quot;,</text>
+    <text x="26" y="304" fill="#CBD5E1"></text>
+    <text x="26" y="324" fill="#FB923C" font-weight="700">$ reproof test</text>
+    <text x="26" y="344" fill="#7DD3FC">ok  elf64: RELRO, dlopen, entropy, URL, IFUNC, CET, and GLIBC bump checks passed</text>
+    <text x="26" y="364" fill="#7DD3FC">ok  macho64: Team ID, entitlements, UUID, minOS, chained fixups, Fat asymmetry passed</text>
+    <text x="26" y="384" fill="#7DD3FC">ok  pe32+: RWX, UPX packer, overlay growth, and Authenticode signer swap passed</text>
+    <text x="26" y="404" fill="#7DD3FC">ok  baseline: JSON lockfile roundtrip and TOML policy ceiling verified</text>
+    <text x="26" y="424" fill="#94A3B8">ok  elapsed: 0.991ms</text>
   </g>
 </svg>

@@ -87,7 +87,7 @@ ignore_urls = ["https://docs.example.com"]
 ## GitHub Action
 
 ```yaml
-- uses: Uhudsavasindankacanokcu2/reproof@v1.5.0
+- uses: Uhudsavasindankacanokcu2/reproof@v1.6.0
   with:
     mode: diff
     old: dist/app-prev
