@@ -253,7 +253,7 @@ pub fn to_baseline_json(r: &BinaryReport) -> String {
         .collect();
 
     format!(
-        "{{\"schema\":\"reproof-baseline/v1\",\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"slices\":{},\"fat_asymmetry\":{},\"interp\":{},\"build_id\":{},\"init_array_count\":{},\"ifunc_count\":{},\"overlay_bytes\":{},\"packers\":{},\"pdb_path\":{},\"hardening\":{{\"pie\":{},\"nx\":{},\"relro\":{},\"stack_canary\":{},\"fortify\":{},\"cfi\":{},\"code_signed\":{},\"adhoc_signed\":{},\"hardened_runtime\":{},\"signing_id\":{},\"team_id\":{},\"entitlements\":{},\"cfg\":{},\"high_entropy_va\":{},\"rwx_sections\":{}}},\"libraries\":{},\"rpaths\":{},\"imports\":{},\"exports\":{},\"sections\":[{}],\"strings\":{{\"urls\":{},\"ips\":{},\"suspicious\":{}}}}}\n",
+        "{{\"schema\":\"reproof-baseline/v1\",\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"slices\":{},\"fat_asymmetry\":{},\"interp\":{},\"build_id\":{},\"uuid\":{},\"min_os\":{},\"symbol_versions\":{},\"max_glibc\":{},\"init_array_count\":{},\"ifunc_count\":{},\"overlay_bytes\":{},\"packers\":{},\"pdb_path\":{},\"hardening\":{{\"pie\":{},\"nx\":{},\"relro\":{},\"stack_canary\":{},\"fortify\":{},\"cfi\":{},\"code_signed\":{},\"adhoc_signed\":{},\"hardened_runtime\":{},\"signing_id\":{},\"team_id\":{},\"pe_signer\":{},\"entitlements\":{},\"cfg\":{},\"high_entropy_va\":{},\"rwx_sections\":{}}},\"libraries\":{},\"rpaths\":{},\"imports\":{},\"exports\":{},\"sections\":[{}],\"strings\":{{\"urls\":{},\"ips\":{},\"suspicious\":{}}}}}\n",
         json_escape(&r.format),
         json_escape(&r.arch),
         r.bits,
@@ -264,6 +264,10 @@ pub fn to_baseline_json(r: &BinaryReport) -> String {
         fmt_str_iter(r.fat_asymmetry.iter()),
         fmt_opt_str(&r.interp),
         fmt_opt_str(&r.build_id),
+        fmt_opt_str(&r.uuid),
+        fmt_opt_str(&r.min_os),
+        fmt_str_iter(r.symbol_versions.iter()),
+        fmt_opt_str(&r.max_glibc),
         r.init_array_count,
         r.ifunc_count,
         r.overlay_bytes,
@@ -280,6 +284,7 @@ pub fn to_baseline_json(r: &BinaryReport) -> String {
         fmt_opt_bool(r.hardening.hardened_runtime),
         fmt_opt_str(&r.hardening.signing_id),
         fmt_opt_str(&r.hardening.team_id),
+        fmt_opt_str(&r.hardening.pe_signer),
         fmt_str_iter(r.hardening.entitlements.iter()),
         fmt_opt_bool(r.hardening.cfg),
         fmt_opt_bool(r.hardening.high_entropy_va),
@@ -345,6 +350,7 @@ pub fn from_baseline_json(raw: &str) -> Result<BinaryReport, String> {
         hardened_runtime: h_obj.get("hardened_runtime").and_then(|v| v.as_bool()),
         signing_id: get_opt_str(h_obj, "signing_id"),
         team_id: get_opt_str(h_obj, "team_id"),
+        pe_signer: get_opt_str(h_obj, "pe_signer"),
         entitlements: get_set(h_obj, "entitlements"),
         cfg: h_obj.get("cfg").and_then(|v| v.as_bool()),
         high_entropy_va: h_obj.get("high_entropy_va").and_then(|v| v.as_bool()),
@@ -394,6 +400,10 @@ pub fn from_baseline_json(raw: &str) -> Result<BinaryReport, String> {
         fat_asymmetry: get_vec(root, "fat_asymmetry"),
         interp: get_opt_str(root, "interp"),
         build_id: get_opt_str(root, "build_id"),
+        uuid: get_opt_str(root, "uuid"),
+        min_os: get_opt_str(root, "min_os"),
+        symbol_versions: get_set(root, "symbol_versions"),
+        max_glibc: get_opt_str(root, "max_glibc"),
         init_array_count: root
             .get("init_array_count")
             .and_then(|v| v.as_u64())

@@ -19,8 +19,11 @@ const LC_SYMTAB: u32 = 0x2;
 const LC_LOAD_DYLIB: u32 = 0xc;
 const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
 const LC_SEGMENT_64: u32 = 0x19;
+const LC_UUID: u32 = 0x1b;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 const LC_RPATH: u32 = 0x8000_001c;
+const LC_BUILD_VERSION: u32 = 0x32;
+const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
 
 const MH_PIE: u32 = 0x0020_0000;
 const MH_ALLOW_STACK_EXECUTION: u32 = 0x0002_0000;
@@ -211,6 +214,8 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
     let mut team_id: Option<String> = None;
     let mut entitlements = BTreeSet::new();
     let mut has_canary = false;
+    let mut uuid: Option<String> = None;
+    let mut min_os: Option<String> = None;
 
     let mut off = hdr_size;
     for _ in 0..ncmds.min(1024) {
@@ -340,6 +345,39 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
                     }
                 }
             }
+            LC_UUID if cmdsz >= 24 => {
+                if let Some(u) = data.get(off + 8..off + 24) {
+                    uuid = Some(format_uuid(u));
+                }
+            }
+            LC_BUILD_VERSION if cmdsz >= 24 => {
+                let platform = read_u32(data, off + 8, le).unwrap_or(0);
+                let minos = read_u32(data, off + 12, le).unwrap_or(0);
+                let sdk = read_u32(data, off + 16, le).unwrap_or(0);
+                let pname = match platform {
+                    1 => "macOS",
+                    2 => "iOS",
+                    3 => "tvOS",
+                    4 => "watchOS",
+                    6 => "MacCatalyst",
+                    7 => "iOSSim",
+                    8 => "tvOSSim",
+                    9 => "watchOSSim",
+                    11 => "visionOS",
+                    _ => "unknown",
+                };
+                min_os = Some(format!(
+                    "{pname} {} (sdk {})",
+                    format_packed_version(minos),
+                    format_packed_version(sdk)
+                ));
+            }
+            LC_DYLD_CHAINED_FIXUPS if cmdsz >= 16 => {
+                let dataoff = read_u32(data, off + 8, le).unwrap_or(0) as u64;
+                let datasize = read_u32(data, off + 12, le).unwrap_or(0) as u64;
+                let blob = section_slice(data, dataoff, datasize);
+                parse_chained_fixups(blob, &mut imports, &mut has_canary);
+            }
             LC_CODE_SIGNATURE if cmdsz >= 16 => {
                 let dataoff = read_u32(data, off + 8, le).unwrap_or(0) as u64;
                 let datasize = read_u32(data, off + 12, le).unwrap_or(0) as u64;
@@ -375,6 +413,10 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
         fat_asymmetry: Vec::new(),
         interp: None,
         build_id: None,
+        uuid,
+        min_os,
+        symbol_versions: BTreeSet::new(),
+        max_glibc: None,
         init_array_count: 0,
         ifunc_count: 0,
         overlay_bytes: 0,
@@ -493,4 +535,66 @@ fn fixed_cstr(data: &[u8], off: usize, len: usize) -> String {
     let slice = data.get(off..off + len).unwrap_or(&[]);
     let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
     String::from_utf8_lossy(&slice[..end]).to_string()
+}
+
+fn format_uuid(b: &[u8]) -> String {
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+fn format_packed_version(v: u32) -> String {
+    let major = (v >> 16) & 0xffff;
+    let minor = (v >> 8) & 0xff;
+    let patch = v & 0xff;
+    if patch == 0 {
+        format!("{major}.{minor}")
+    } else {
+        format!("{major}.{minor}.{patch}")
+    }
+}
+
+fn parse_chained_fixups(blob: &[u8], imports: &mut BTreeSet<String>, has_canary: &mut bool) {
+    // dyld_chained_fixups_header is 28 bytes, little-endian.
+    if blob.len() < 28 {
+        return;
+    }
+    let imports_offset = read_u32(blob, 8, true).unwrap_or(0) as usize;
+    let symbols_offset = read_u32(blob, 12, true).unwrap_or(0) as usize;
+    let imports_count = read_u32(blob, 16, true).unwrap_or(0) as usize;
+    let imports_format = read_u32(blob, 20, true).unwrap_or(0);
+    if symbols_offset >= blob.len() || imports_offset >= blob.len() {
+        return;
+    }
+    let syms = &blob[symbols_offset..];
+    let entry_size = match imports_format {
+        1 => 4usize,
+        2 => 8usize,
+        3 => 16usize,
+        _ => return,
+    };
+    for i in 0..imports_count.min(4096) {
+        let Some(pos) = imports_offset.checked_add(i.saturating_mul(entry_size)) else {
+            break;
+        };
+        if pos.saturating_add(entry_size) > blob.len() {
+            break;
+        }
+        let name_off = match imports_format {
+            1 => (read_u32(blob, pos, true).unwrap_or(0) >> 9) as usize,
+            2 | 3 => (read_u64(blob, pos, true).unwrap_or(0) >> 32) as usize,
+            _ => continue,
+        };
+        if let Some(raw_sym) = read_cstr(syms, name_off) {
+            if raw_sym.is_empty() {
+                continue;
+            }
+            let sym = raw_sym.strip_prefix('_').unwrap_or(&raw_sym).to_string();
+            if sym.contains("stack_chk_fail") {
+                *has_canary = true;
+            }
+            imports.insert(sym);
+        }
+    }
 }

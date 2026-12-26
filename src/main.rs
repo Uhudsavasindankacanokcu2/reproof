@@ -3,6 +3,7 @@ mod entropy;
 mod format;
 mod json;
 mod output;
+mod policy;
 mod sha256;
 mod synth;
 
@@ -15,7 +16,7 @@ use std::time::Instant;
 use diff::Severity;
 use output::ScanEntry;
 
-const VERSION: &str = "1.1.0";
+const VERSION: &str = "1.2.0";
 
 const USAGE: &str = "\
 reproof - zero-dependency binary supply-chain diff and hardening verifier
@@ -33,6 +34,7 @@ Diff / verify flags:
   --format table|json|sarif|html   output format (default: table)
   --out <path>                     write output to file instead of stdout
   --fail-on low|medium|high|crit   exit 1 if max risk >= threshold
+  --policy <path>                  TOML policy file (auto-loads .reproof.toml)
   --slice <arch>                   select Universal Mach-O slice (e.g. arm64, x86_64)
   --ignore-rule <rule-id>          suppress specific rule ID (repeatable)
   --ignore-url <substring>         suppress strings/new-url matching substring (repeatable)
@@ -196,6 +198,7 @@ fn run_compare(args: &[String], baseline_mode: bool) -> i32 {
     let mut out_path: Option<String> = None;
     let mut gate: Option<Severity> = None;
     let mut slice: Option<String> = None;
+    let mut policy_path: Option<String> = None;
     let mut ignore_rules: Vec<String> = Vec::new();
     let mut ignore_urls: Vec<String> = Vec::new();
     let mut positionals = Vec::new();
@@ -229,6 +232,14 @@ fn run_compare(args: &[String], baseline_mode: bool) -> i32 {
                     return 2;
                 };
                 gate = Some(sev);
+                i += 2;
+            }
+            "--policy" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("reproof: --policy requires a path");
+                    return 2;
+                };
+                policy_path = Some(v.clone());
                 i += 2;
             }
             "--slice" => {
@@ -318,8 +329,33 @@ fn run_compare(args: &[String], baseline_mode: bool) -> i32 {
         }
     };
 
+    let pol = if let Some(pp) = &policy_path {
+        match policy::Policy::load(Path::new(pp)) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("reproof: {e}");
+                return 1;
+            }
+        }
+    } else {
+        policy::Policy::discover().unwrap_or_default()
+    };
+    if gate.is_none() {
+        gate = pol.fail_on;
+    }
+    let mut merged_rules = pol.ignore_rules;
+    merged_rules.extend(ignore_rules);
+    let mut merged_urls = pol.ignore_urls;
+    merged_urls.extend(ignore_urls);
+
     let mut d = diff::compare(&positionals[0], &positionals[1], &old_rep, &new_rep);
-    diff::apply_policy(&mut d, &ignore_rules, &ignore_urls);
+    diff::apply_policy(
+        &mut d,
+        &merged_rules,
+        &merged_urls,
+        pol.max_glibc.as_deref(),
+        new_rep.max_glibc.as_deref(),
+    );
 
     let rendered = match fmt.as_str() {
         "json" => output::render_diff_json(&d),
@@ -576,16 +612,48 @@ fn cmd_test() -> i32 {
         &mut d_base,
         &["imports/new-dlopen".to_string()],
         &["attacker.tld".to_string()],
+        None,
+        None,
     );
     if has_rule(&d_base, "imports/new-dlopen") || has_rule(&d_base, "strings/new-url") {
         eprintln!("reproof: policy suppression failed");
         return 1;
     }
 
-    println!("ok  elf64: RELRO, dlopen, entropy, URL, IFUNC, and CET regression checks passed");
-    println!("ok  macho64: Team ID, signing ID, entitlements, and Fat asymmetry checks passed");
-    println!("ok  pe32+: RWX, UPX packer signature, and overlay growth checks passed");
-    println!("ok  baseline: JSON lockfile roundtrip and policy suppression verified");
+    // 5. v1.2 checks: GLIBC bump, Mach-O chained fixups/UUID/build version, PE Authenticode signer, policy ceiling.
+    let g1 = format::parse(&synth::build_elf64_glibc("GLIBC_2.31")).expect("glibc v1");
+    let g2 = format::parse(&synth::build_elf64_glibc("GLIBC_2.38")).expect("glibc v2");
+    let mut dg = diff::compare("g1", "g2", &g1, &g2);
+    if !has_rule(&dg, "deps/glibc-bump") {
+        eprintln!("reproof: glibc bump detection failed");
+        return 1;
+    }
+    diff::apply_policy(&mut dg, &[], &[], Some("2.35"), g2.max_glibc.as_deref());
+    if !has_rule(&dg, "policy/glibc-exceeded") {
+        eprintln!("reproof: policy max_glibc check failed");
+        return 1;
+    }
+
+    let cf = format::parse(&synth::build_macho64_chained(0x000e_0000, "dlopen")).expect("chained");
+    if cf.uuid.is_none() || cf.min_os.is_none() || !cf.imports.contains("dlopen") {
+        eprintln!("reproof: macho chained fixups/uuid/minos failed");
+        return 1;
+    }
+
+    let ps1 = format::parse(&synth::build_pe64_signed("Acme Corp")).expect("pe signed 1");
+    let ps2 = format::parse(&synth::build_pe64_signed("Untrusted Signer")).expect("pe signed 2");
+    let dps = diff::compare("ps1", "ps2", &ps1, &ps2);
+    if !has_rule(&dps, "hardening/pe-signer-changed") {
+        eprintln!("reproof: pe authenticode signer swap detection failed");
+        return 1;
+    }
+
+    println!("ok  elf64: RELRO, dlopen, entropy, URL, IFUNC, CET, and GLIBC bump checks passed");
+    println!(
+        "ok  macho64: Team ID, entitlements, UUID, minOS, chained fixups, Fat asymmetry passed"
+    );
+    println!("ok  pe32+: RWX, UPX packer, overlay growth, and Authenticode signer swap passed");
+    println!("ok  baseline: JSON lockfile roundtrip and TOML policy ceiling verified");
     println!(
         "ok  elapsed: {:.3}ms",
         start.elapsed().as_secs_f64() * 1000.0
@@ -617,7 +685,7 @@ mod tests {
             .any(|f| f.rule_id == "hardening/cfi-removed"));
         let sarif = output::render_diff_sarif(&d);
         assert!(sarif.contains("\"version\":\"2.1.0\""));
-        assert!(sarif.contains("\"version\":\"1.1.0\""));
+        assert!(sarif.contains("\"version\":\"1.2.0\""));
         let html = output::render_diff_html(&d);
         assert!(html.contains("<!doctype html>"));
     }
@@ -674,5 +742,86 @@ mod tests {
         let loaded = json::from_baseline_json(&saved).unwrap();
         let dp2 = diff::compare("base", "p2", &loaded, &p2);
         assert_eq!(dp.findings.len(), dp2.findings.len());
+    }
+
+    #[test]
+    fn v12_glibc_chained_fixups_pe_signer_and_policy() {
+        let g1 = format::parse(&synth::build_elf64_glibc("GLIBC_2.31")).unwrap();
+        let g2 = format::parse(&synth::build_elf64_glibc("GLIBC_2.38")).unwrap();
+        assert_eq!(g1.max_glibc.as_deref(), Some("GLIBC_2.31"));
+        assert_eq!(g2.max_glibc.as_deref(), Some("GLIBC_2.38"));
+        let mut dg = diff::compare("g1", "g2", &g1, &g2);
+        assert!(dg.findings.iter().any(|f| f.rule_id == "deps/glibc-bump"));
+        let pol = policy::Policy::parse(
+            "fail_on = \"high\"\nmax_glibc = \"2.35\"\nignore_rules = [\"pe/pdb-changed\"]\n",
+        )
+        .unwrap();
+        assert_eq!(pol.fail_on, Some(Severity::High));
+        diff::apply_policy(
+            &mut dg,
+            &pol.ignore_rules,
+            &pol.ignore_urls,
+            pol.max_glibc.as_deref(),
+            g2.max_glibc.as_deref(),
+        );
+        assert!(dg
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "policy/glibc-exceeded"));
+
+        let cf = format::parse(&synth::build_macho64_chained(0x000e_0000, "dlopen")).unwrap();
+        assert_eq!(
+            cf.uuid.as_deref(),
+            Some("11223344-5566-7788-99aa-bbccddeeff00")
+        );
+        assert_eq!(cf.min_os.as_deref(), Some("macOS 14.0 (sdk 15.0)"));
+        assert!(cf.imports.contains("dlopen"));
+
+        let ps1 = format::parse(&synth::build_pe64_signed("Acme Corp")).unwrap();
+        let ps2 = format::parse(&synth::build_pe64_signed("Untrusted Signer")).unwrap();
+        assert_eq!(ps1.hardening.pe_signer.as_deref(), Some("Acme Corp"));
+        assert_eq!(ps2.hardening.pe_signer.as_deref(), Some("Untrusted Signer"));
+        let dps = diff::compare("ps1", "ps2", &ps1, &ps2);
+        assert!(dps
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "hardening/pe-signer-changed"));
+    }
+
+    #[test]
+    fn fuzz_malformed_binaries_never_panic() {
+        let seeds: Vec<Vec<u8>> = vec![
+            synth::build_elf64_full(true, Some("dlopen"), true, true, true),
+            synth::build_elf64_glibc("GLIBC_2.38"),
+            synth::build_macho64_chained(0x000e_0000, "dlopen"),
+            synth::build_fat_asymmetric(),
+            synth::build_pe64_signed("Acme Corp"),
+        ];
+        // Truncated prefixes.
+        for seed in &seeds {
+            for len in [0usize, 1, 4, 15, 16, 32, 64, seed.len() / 2] {
+                let _ = format::parse(&seed[..len.min(seed.len())]);
+            }
+        }
+        // Deterministic xorshift mutations (500 rounds).
+        let mut state: u64 = 0xdead_beef_cafe_babe;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for i in 0..500 {
+            let mut buf = seeds[i % seeds.len()].clone();
+            let flips = (next() % 8) + 1;
+            for _ in 0..flips {
+                let idx = (next() as usize) % buf.len();
+                buf[idx] ^= (next() & 0xff) as u8;
+            }
+            let _ = format::parse(&buf);
+        }
+        // Direct DER edge cases.
+        let _ = format::pe::extract_authenticode_signer(&[]);
+        let _ = format::pe::extract_authenticode_signer(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff]);
     }
 }

@@ -284,3 +284,145 @@ pub fn build_pe64_full(rwx: bool, upx: bool, overlay_len: usize) -> Vec<u8> {
     }
     b
 }
+
+pub fn build_elf64_glibc(glibc_ver: &str) -> Vec<u8> {
+    let mut b = vec![0u8; 64];
+    b[0..4].copy_from_slice(b"\x7fELF");
+    b[4] = 2;
+    b[5] = 1;
+    b[6] = 1;
+    b[16..18].copy_from_slice(&3u16.to_le_bytes());
+    b[18..20].copy_from_slice(&62u16.to_le_bytes());
+    b[20..24].copy_from_slice(&1u32.to_le_bytes());
+    b[52..54].copy_from_slice(&64u16.to_le_bytes());
+
+    let shstrtab_off = b.len() as u64;
+    let shstrtab = b"\0.shstrtab\0.dynstr\0.gnu.version_r\0";
+    let shstrtab_sz = shstrtab.len() as u64;
+    b.extend_from_slice(shstrtab);
+
+    let dynstr_off = b.len() as u64;
+    let mut dynstr = b"\0libc.so.6\0".to_vec();
+    let ver_off = dynstr.len() as u32;
+    dynstr.extend_from_slice(glibc_ver.as_bytes());
+    dynstr.push(0);
+    let dynstr_sz = dynstr.len() as u64;
+    b.extend_from_slice(&dynstr);
+
+    // Elf64_Verneed (16B) + Elf64_Vernaux (16B)
+    let verneed_off = b.len() as u64;
+    let mut vn = vec![0u8; 32];
+    vn[0..2].copy_from_slice(&1u16.to_le_bytes()); // vn_version
+    vn[2..4].copy_from_slice(&1u16.to_le_bytes()); // vn_cnt
+    vn[4..8].copy_from_slice(&1u32.to_le_bytes()); // vn_file -> libc.so.6
+    vn[8..12].copy_from_slice(&16u32.to_le_bytes()); // vn_aux
+    vn[12..16].copy_from_slice(&0u32.to_le_bytes()); // vn_next
+    vn[16 + 8..16 + 12].copy_from_slice(&ver_off.to_le_bytes()); // vna_name
+    vn[16 + 12..16 + 16].copy_from_slice(&0u32.to_le_bytes()); // vna_next
+    let verneed_sz = vn.len() as u64;
+    b.extend_from_slice(&vn);
+
+    let shoff = b.len() as u64;
+    b[40..48].copy_from_slice(&shoff.to_le_bytes());
+    b[58..60].copy_from_slice(&64u16.to_le_bytes());
+    b[60..62].copy_from_slice(&4u16.to_le_bytes());
+    b[62..64].copy_from_slice(&1u16.to_le_bytes());
+
+    let push_sh = |buf: &mut Vec<u8>, name: u32, typ: u32, off: u64, sz: u64, link: u32| {
+        let mut s = vec![0u8; 64];
+        s[0..4].copy_from_slice(&name.to_le_bytes());
+        s[4..8].copy_from_slice(&typ.to_le_bytes());
+        s[24..32].copy_from_slice(&off.to_le_bytes());
+        s[32..40].copy_from_slice(&sz.to_le_bytes());
+        s[40..44].copy_from_slice(&link.to_le_bytes());
+        buf.extend_from_slice(&s);
+    };
+    push_sh(&mut b, 0, 0, 0, 0, 0);
+    push_sh(&mut b, 1, 3, shstrtab_off, shstrtab_sz, 0);
+    push_sh(&mut b, 11, 3, dynstr_off, dynstr_sz, 0);
+    push_sh(&mut b, 19, 0x6fff_fffe, verneed_off, verneed_sz, 2);
+    b
+}
+
+pub fn build_macho64_chained(minos: u32, import_sym: &str) -> Vec<u8> {
+    let mut b = vec![0u8; 32];
+    b[0..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+    b[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes());
+    b[16..20].copy_from_slice(&3u32.to_le_bytes()); // LC_UUID, LC_BUILD_VERSION, LC_DYLD_CHAINED_FIXUPS
+    b[24..28].copy_from_slice(&0x0020_0000u32.to_le_bytes());
+
+    // LC_UUID (24 bytes)
+    let mut uuid = vec![0u8; 24];
+    uuid[0..4].copy_from_slice(&0x1bu32.to_le_bytes());
+    uuid[4..8].copy_from_slice(&24u32.to_le_bytes());
+    uuid[8..24].copy_from_slice(&[
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        0x00,
+    ]);
+    b.extend_from_slice(&uuid);
+
+    // LC_BUILD_VERSION (24 bytes)
+    let mut bv = vec![0u8; 24];
+    bv[0..4].copy_from_slice(&0x32u32.to_le_bytes());
+    bv[4..8].copy_from_slice(&24u32.to_le_bytes());
+    bv[8..12].copy_from_slice(&1u32.to_le_bytes()); // macOS
+    bv[12..16].copy_from_slice(&minos.to_le_bytes());
+    bv[16..20].copy_from_slice(&0x000f_0000u32.to_le_bytes()); // sdk 15.0
+    b.extend_from_slice(&bv);
+
+    // dyld_chained_fixups_header (28B) + 1 import entry (4B) + symbols pool
+    let mut fixups = vec![0u8; 28];
+    let imports_off = 28u32;
+    let symbols_off = 32u32;
+    fixups[8..12].copy_from_slice(&imports_off.to_le_bytes());
+    fixups[12..16].copy_from_slice(&symbols_off.to_le_bytes());
+    fixups[16..20].copy_from_slice(&1u32.to_le_bytes()); // imports_count
+    fixups[20..24].copy_from_slice(&1u32.to_le_bytes()); // DYLD_CHAINED_IMPORT (4B)
+    let sym_name_off = 1u32;
+    let imp_word = sym_name_off << 9;
+    fixups.extend_from_slice(&imp_word.to_le_bytes());
+    fixups.push(0); // empty string at offset 0
+    fixups.extend_from_slice(b"_");
+    fixups.extend_from_slice(import_sym.as_bytes());
+    fixups.push(0);
+
+    let dataoff = (b.len() + 16) as u32;
+    let datasize = fixups.len() as u32;
+    let mut lc_cf = vec![0u8; 16];
+    lc_cf[0..4].copy_from_slice(&0x8000_0034u32.to_le_bytes());
+    lc_cf[4..8].copy_from_slice(&16u32.to_le_bytes());
+    lc_cf[8..12].copy_from_slice(&dataoff.to_le_bytes());
+    lc_cf[12..16].copy_from_slice(&datasize.to_le_bytes());
+    b.extend_from_slice(&lc_cf);
+    b.extend_from_slice(&fixups);
+    b
+}
+
+pub fn build_pe64_signed(cn: &str) -> Vec<u8> {
+    let mut b = build_pe64_full(false, false, 0);
+    // Build a minimal DER SEQUENCE { SET { SEQUENCE { OID 2.5.4.3, UTF8String(cn) } } }
+    let oid = [0x06, 0x03, 0x55, 0x04, 0x03];
+    let mut cn_tlv = vec![0x0c, cn.len() as u8];
+    cn_tlv.extend_from_slice(cn.as_bytes());
+    let mut atv = vec![0x30, (oid.len() + cn_tlv.len()) as u8];
+    atv.extend_from_slice(&oid);
+    atv.extend_from_slice(&cn_tlv);
+    let mut rdn = vec![0x31, atv.len() as u8];
+    rdn.extend_from_slice(&atv);
+    let mut name = vec![0x30, rdn.len() as u8];
+    name.extend_from_slice(&rdn);
+
+    // WIN_CERTIFICATE (8B header + DER payload)
+    let cert_off = b.len() as u32;
+    let cert_sz = (8 + name.len()) as u32;
+    b.extend_from_slice(&cert_sz.to_le_bytes());
+    b.extend_from_slice(&0x0200u16.to_le_bytes()); // WIN_CERT_REVISION_2_0
+    b.extend_from_slice(&0x0002u16.to_le_bytes()); // WIN_CERT_TYPE_PKCS_SIGNED_DATA
+    b.extend_from_slice(&name);
+
+    // Patch Security DataDirectory[4]: pe_off=0x80, coff=0x84, opt=0x98, data_dir=0x98+112=0x108
+    let sec_dir_off = 0x108 + 4 * 8;
+    b[sec_dir_off..sec_dir_off + 4].copy_from_slice(&cert_off.to_le_bytes());
+    b[sec_dir_off + 4..sec_dir_off + 8].copy_from_slice(&cert_sz.to_le_bytes());
+    b
+}

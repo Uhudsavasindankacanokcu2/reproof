@@ -1,6 +1,6 @@
 # reproof
 
-Zero-dependency binary supply-chain diff and hardening verifier for ELF, Mach-O (including Universal Fat), and PE binaries. Pure Rust stdlib (`425 KB` stripped release binary, zero crates, zero `unsafe`).
+Zero-dependency binary supply-chain diff and hardening verifier for ELF, Mach-O (including Universal Fat), and PE binaries. Pure Rust stdlib (`587 KB` stripped release binary, zero crates, zero `unsafe`).
 
 [![CI](https://github.com/Uhudsavasindankacanokcu2/reproof/actions/workflows/ci.yml/badge.svg)](https://github.com/Uhudsavasindankacanokcu2/reproof/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Uhudsavasindankacanokcu2/reproof)](https://github.com/Uhudsavasindankacanokcu2/reproof/releases)
@@ -8,36 +8,48 @@ Zero-dependency binary supply-chain diff and hardening verifier for ELF, Mach-O 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 <p align="center">
-  <img src="assets/demo.svg" alt="reproof diff flagging RELRO downgrade, new dlopen, high-entropy section, and embedded URL" width="840">
+  <img src="assets/demo.svg" alt="reproof diff flagging signer swap, Team ID change, GLIBC bump, RELRO downgrade, dlopen, and embedded URL" width="840">
 </p>
 
 ## Why
 
-Before upgrading a binary dependency or shipping a release artifact, you want to know deterministically what changed inside the executable itself: did a hardening flag silently disappear, did a suspicious `dlopen`/`socket`/`CreateRemoteThread` import appear, did a section entropy spike (packing/encryption), or did a new URL/IP get embedded?
+Before upgrading a binary dependency or shipping a release artifact, you want to know deterministically what changed inside the executable itself: did a hardening flag silently disappear, did the Apple Team ID or PE Authenticode signer change, did the minimum `GLIBC` version jump, did a suspicious `dlopen`/`CreateRemoteThread` import appear, did a section entropy spike, or did a new URL/IP get embedded?
 
 `reproof` compares `old` vs `new` natively across Linux, macOS, and Windows in under a millisecond with zero runtime dependencies.
 
 ## Features
 
 - **Native binary parsers (zero crates, zero `unsafe`):**
-  - **ELF32 / ELF64** (LE/BE): sections, dynamic libraries (`DT_NEEDED`), `PT_INTERP`, `RPATH`/`RUNPATH`, imports/exports, `.note.gnu.build-id`, `.note.gnu.property` (Intel CET IBT/SHSTK & AArch64 BTI/PAC CFI), `SHT_INIT_ARRAY`, `STT_GNU_IFUNC`, `PIE`, `NX`, `RELRO` (none/partial/full), stack canary, `FORTIFY_SOURCE`, RWX mappings, packer signatures.
-  - **Mach-O 32 / 64 + Universal Fat (32/64)**: segments/sections, dylibs, `LC_RPATH`, imports/exports, `PIE`, `NX`, stack canary, `LC_CODE_SIGNATURE`, `CS_RUNTIME`, `CS_ADHOC`, `signing_id`, `team_id`, embedded entitlements (`CSSLOT_ENTITLEMENTS`), cross-slice Universal Fat hardening asymmetry (`--slice <arch>`).
-  - **PE32 / PE32+**: sections, imports, delay-load imports, exports, DLLs, CodeView `RSDS` PDB path, trailing overlay bytes, packer signatures (`UPX`, `VMProtect`, `Themida`, `ASPack`, `Petite`, `MPRESS`), `ASLR`, `HighEntropyVA`, `NX/DEP`, `ControlFlowGuard`, Authenticode signature presence, RWX sections.
-- **Supply-chain diff engine:** flags hardening/CFI regressions, Apple Team ID & signing ID changes, dangerous macOS entitlements, Fat slice asymmetry, `PT_INTERP` swaps, new `STT_GNU_IFUNC` resolvers, `.init_array` growth, packer signatures, PE overlay growth, dangerous new imports, suspicious `RPATH` entries, section entropy spikes, and newly embedded URLs/IPs/shell literals (ASCII + UTF-16LE).
-- **Baseline lockfiles & CI gating:** save baselines with `reproof baseline`, verify future builds with `reproof verify`, audit directories with `reproof scan <dir>`, suppress noise with `--ignore-rule`/`--ignore-url`, and emit `table`, `json`, `sarif` (2.1.0), or self-contained `html`.
+  - **ELF32 / ELF64** (LE/BE): sections, `DT_NEEDED`, `PT_INTERP`, `RPATH`/`RUNPATH`, imports/exports, `.gnu.version_r` (`max_glibc` regression check), `.note.gnu.build-id`, `.note.gnu.property` (Intel CET IBT/SHSTK & AArch64 BTI/PAC CFI), `SHT_INIT_ARRAY`, `STT_GNU_IFUNC`, `PIE`, `NX`, `RELRO`, stack canary, `FORTIFY_SOURCE`, RWX mappings, packer signatures.
+  - **Mach-O 32 / 64 + Universal Fat (32/64)**: segments/sections, dylibs, `LC_RPATH`, `LC_UUID`, `LC_BUILD_VERSION` (minOS/SDK), `LC_SYMTAB` + `LC_DYLD_CHAINED_FIXUPS` imports (works on stripped modern macOS arm64 binaries), `PIE`, `NX`, stack canary, `LC_CODE_SIGNATURE`, `CS_RUNTIME`, `CS_ADHOC`, `signing_id`, `team_id`, embedded entitlements (`CSSLOT_ENTITLEMENTS`), cross-slice Universal Fat asymmetry (`--slice <arch>`).
+  - **PE32 / PE32+**: sections, imports, delay-load imports, exports, DLLs, CodeView `RSDS` PDB path, trailing overlay bytes, packer signatures (`UPX`, `VMProtect`, `Themida`, `ASPack`, `Petite`, `MPRESS`), Authenticode DER/ASN.1 signer CN (`pe_signer`), `ASLR`, `HighEntropyVA`, `NX/DEP`, `ControlFlowGuard`, RWX sections.
+- **Supply-chain diff engine:** flags hardening/CFI regressions, Apple Team ID & signing ID changes, PE Authenticode signer swaps, dangerous macOS entitlements, Fat slice asymmetry, `GLIBC` bumps, `minOS` changes, `PT_INTERP` swaps, new `STT_GNU_IFUNC` resolvers, `.init_array` growth, packer signatures, PE overlay growth, dangerous new imports, suspicious `RPATH` entries, section-by-section deltas & entropy spikes, and newly embedded URLs/IPs/shell literals (ASCII + UTF-16LE).
+- **Baselines, TOML policies & CI:** save lockfiles with `reproof baseline`, verify builds with `reproof verify`, enforce ceilings via `.reproof.toml` (`fail_on`, `max_glibc`, `ignore_rules`, `ignore_urls`), audit directories with `reproof scan <dir>`, and emit `table`, `json`, `sarif` (2.1.0), or self-contained `html`.
+
+## How it compares
+
+| Capability | `reproof` | `checksec` | `diffoscope` | `binwalk` |
+| --- | :---: | :---: | :---: | :---: |
+| Single static binary (zero runtime deps) | yes (587 KB) | shell/python | python + 20 tools | rust/c |
+| ELF + Mach-O/Fat + PE in one tool | yes | ELF only | partial | firmware |
+| Diff two releases (`old` vs `new`) | yes | no | yes (huge output) | no |
+| Mach-O `LC_DYLD_CHAINED_FIXUPS` + Team ID | yes | no | external | no |
+| PE Authenticode signer CN swap | yes | no | external | no |
+| `.gnu.version_r` GLIBC ceiling policy | yes | no | no | no |
+| SARIF 2.1.0 + GitHub Action gate | yes | no | no | no |
 
 ## Install
+
+**Homebrew:**
+
+```sh
+brew install Uhudsavasindankacanokcu2/tap/reproof
+```
 
 **Install script (macOS / Linux, verifies `SHA256SUMS`):**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Uhudsavasindankacanokcu2/reproof/main/scripts/install.sh | sh
-```
-
-**Homebrew:**
-
-```sh
-brew install Uhudsavasindankacanokcu2/reproof/reproof
 ```
 
 **Cargo (from source):**
@@ -46,13 +58,39 @@ brew install Uhudsavasindankacanokcu2/reproof/reproof
 cargo install --git https://github.com/Uhudsavasindankacanokcu2/reproof
 ```
 
+## GitHub Action
+
+Drop `reproof` into any release workflow to catch regressions and upload SARIF:
+
+```yaml
+- uses: Uhudsavasindankacanokcu2/reproof@v1.2.0
+  with:
+    mode: diff
+    old: dist/app-prev
+    new: dist/app-new
+    format: sarif
+    out: reproof.sarif
+    fail-on: high
+```
+
+## Policy file (`.reproof.toml`)
+
+Auto-discovered in the current directory or passed with `--policy <path>`:
+
+```toml
+fail_on = "high"
+max_glibc = "2.35"
+ignore_rules = ["pe/pdb-changed"]
+ignore_urls = ["https://docs.example.com"]
+```
+
 ## Quick start
 
 ```sh
 reproof inspect ./app
 reproof diff --fail-on high ./app-v1 ./app-v2
 reproof baseline --out app.baseline.json ./app-v1
-reproof verify --fail-on high ./app.baseline.json ./app-v2
+reproof verify --policy .reproof.toml ./app.baseline.json ./app-v2
 reproof scan /usr/local/bin
 reproof diff --format sarif --out report.sarif ./app-v1 ./app-v2
 reproof diff --format html --out report.html ./app-v1 ./app-v2
@@ -60,11 +98,14 @@ reproof test
 ```
 
 ```text
-ok  elf64: caught RELRO downgrade, new dlopen, high-entropy section, embedded URL
-ok  macho64: caught removed code signature and hardened runtime flag
-ok  pe32+: caught new RWX section (CRITICAL)
-ok  elapsed: 0.256ms
+ok  elf64: RELRO, dlopen, entropy, URL, IFUNC, CET, and GLIBC bump checks passed
+ok  macho64: Team ID, entitlements, UUID, minOS, chained fixups, Fat asymmetry passed
+ok  pe32+: RWX, UPX packer, overlay growth, and Authenticode signer swap passed
+ok  baseline: JSON lockfile roundtrip and TOML policy ceiling verified
+ok  elapsed: 0.337ms
 ```
+
+Measured on Apple M2 (`darwin/arm64`, stripped release binary `587 KB`): full end-to-end ELF64 + Mach-O/Fat + PE32+ + baseline/policy self-test finishes in `0.34 ms`, and inspecting itself parses `14` sections and `78` chained-fixup imports in one pass.
 
 ## License
 

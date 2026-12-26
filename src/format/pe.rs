@@ -218,8 +218,16 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     // Trailing overlay bytes (excluding trailing Authenticode certificate table).
     let file_len = data.len() as u64;
     let mut overlay_bytes = file_len.saturating_sub(max_sec_end);
+    let mut pe_signer: Option<String> = None;
     if cert_off >= max_sec_end && cert_sz > 0 && cert_off.saturating_add(cert_sz) <= file_len {
         overlay_bytes = overlay_bytes.saturating_sub(cert_sz);
+    }
+    if cert_off > 0 && cert_sz >= 8 && cert_off.saturating_add(8) <= file_len {
+        let end = cert_off.saturating_add(cert_sz).min(file_len) as usize;
+        let start = (cert_off as usize).saturating_add(8);
+        if start < end {
+            pe_signer = extract_authenticode_signer(&data[start..end]);
+        }
     }
 
     Ok(BinaryReport {
@@ -233,6 +241,10 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         fat_asymmetry: Vec::new(),
         interp: None,
         build_id: None,
+        uuid: None,
+        min_os: None,
+        symbol_versions: BTreeSet::new(),
+        max_glibc: None,
         init_array_count: 0,
         ifunc_count: 0,
         overlay_bytes,
@@ -249,6 +261,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
             cfg: Some((dll_chars & IMAGE_DLLCHARACTERISTICS_GUARD_CF) != 0),
             high_entropy_va: Some((dll_chars & IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA) != 0),
             code_signed: Some(cert_off > 0 && cert_sz > 0),
+            pe_signer,
             rwx_sections,
             ..Default::default()
         },
@@ -295,4 +308,117 @@ fn parse_thunk_table(
         }
         toff += step;
     }
+}
+
+fn read_der_tlv(data: &[u8], off: usize) -> Option<(u8, usize, usize, usize)> {
+    let &tag = data.get(off)?;
+    let &len_b = data.get(off + 1)?;
+    let (len, hdr_len) = if len_b & 0x80 == 0 {
+        (len_b as usize, 2usize)
+    } else {
+        let num_bytes = (len_b & 0x7f) as usize;
+        if num_bytes == 0 || num_bytes > 4 {
+            return None;
+        }
+        let slice = data.get(off + 2..off + 2 + num_bytes)?;
+        let mut v = 0usize;
+        for &b in slice {
+            v = v.checked_shl(8)?.checked_add(b as usize)?;
+        }
+        (v, 2 + num_bytes)
+    };
+    let val_start = off.checked_add(hdr_len)?;
+    let val_end = val_start.checked_add(len)?;
+    if val_end > data.len() {
+        return None;
+    }
+    Some((tag, val_start, val_end, val_end))
+}
+
+fn walk_der_names(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    depth: usize,
+    budget: &mut usize,
+    cns: &mut Vec<String>,
+    orgs: &mut Vec<String>,
+) {
+    if depth > 14 || *budget == 0 {
+        return;
+    }
+    let mut pos = start;
+    while pos < end && *budget > 0 {
+        *budget -= 1;
+        let Some((tag, vstart, vend, next)) = read_der_tlv(&data[..end], pos) else {
+            break;
+        };
+        if tag == 0x30 {
+            // Check for AttributeTypeAndValue: SEQUENCE { OID, String }
+            if let Some((t1, o1s, o1e, after_oid)) = read_der_tlv(&data[..vend], vstart) {
+                if t1 == 0x06 {
+                    let oid = &data[o1s..o1e];
+                    let is_cn = oid == [0x55, 0x04, 0x03];
+                    let is_org = oid == [0x55, 0x04, 0x0a];
+                    if is_cn || is_org {
+                        if let Some((t2, s2s, s2e, _)) = read_der_tlv(&data[..vend], after_oid) {
+                            if matches!(t2, 0x0c | 0x13 | 0x14 | 0x16) {
+                                if let Ok(s) = std::str::from_utf8(&data[s2s..s2e]) {
+                                    let trimmed = s.trim();
+                                    if !trimmed.is_empty() && trimmed.len() <= 128 {
+                                        if is_cn {
+                                            cns.push(trimmed.to_string());
+                                        } else {
+                                            orgs.push(trimmed.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        pos = next;
+                        continue;
+                    }
+                }
+            }
+            walk_der_names(data, vstart, vend, depth + 1, budget, cns, orgs);
+        } else if tag == 0x31 || (tag & 0xc0 == 0x80 && tag & 0x20 != 0) {
+            // SET or constructed context-specific wrapper ([0], [1], ...).
+            walk_der_names(data, vstart, vend, depth + 1, budget, cns, orgs);
+        }
+        pos = next;
+    }
+}
+
+pub(crate) fn extract_authenticode_signer(pkcs7: &[u8]) -> Option<String> {
+    let mut cns = Vec::new();
+    let mut orgs = Vec::new();
+    let mut budget = 4096usize;
+    let limit = pkcs7.len().min(256 * 1024);
+    walk_der_names(
+        &pkcs7[..limit],
+        0,
+        limit,
+        0,
+        &mut budget,
+        &mut cns,
+        &mut orgs,
+    );
+
+    let is_infra = |s: &str| {
+        let low = s.to_ascii_lowercase();
+        low.contains("root")
+            || low.contains("authority")
+            || low.contains("timestamp")
+            || low.contains("tsa")
+            || low.contains("signing ca")
+            || low.contains("intermediate")
+            || low.ends_with(" ca")
+    };
+    if let Some(leaf) = cns.iter().find(|s| !is_infra(s)) {
+        return Some(leaf.clone());
+    }
+    if let Some(first) = cns.first() {
+        return Some(first.clone());
+    }
+    orgs.into_iter().next()
 }

@@ -9,12 +9,13 @@ jobs:
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15-intel, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install rustfmt and clippy
         run: rustup component add rustfmt clippy
       - name: Check formatting
@@ -32,3 +33,6 @@ jobs:
           else
             ./target/release/reproof test
           fi
+      - name: Check Homebrew formula syntax
+        if: runner.os == 'macOS' || runner.os == 'Linux'
+        run: ruby -c Formula/reproof.rb

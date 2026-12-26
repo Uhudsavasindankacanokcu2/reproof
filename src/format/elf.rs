@@ -18,6 +18,7 @@ const SHT_DYNAMIC: u32 = 6;
 const SHT_NOTE: u32 = 7;
 const SHT_DYNSYM: u32 = 11;
 const SHT_INIT_ARRAY: u32 = 14;
+const SHT_GNU_VERNEED: u32 = 0x6fff_fffe;
 
 const STT_GNU_IFUNC: u8 = 10;
 
@@ -193,6 +194,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     let mut cfi: Option<bool> = None;
     let mut init_array_count: usize = 0;
     let mut ifunc_count: usize = 0;
+    let mut symbol_versions = BTreeSet::new();
 
     for s in &raw_secs {
         let name = read_cstr(shstrtab, s.name_off as usize).unwrap_or_default();
@@ -282,6 +284,19 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
             }
         }
 
+        if s.sh_type == SHT_GNU_VERNEED && s.size >= 16 {
+            let dynstr = raw_secs
+                .get(s.link as usize)
+                .map(|st| section_slice(data, st.offset, st.size))
+                .unwrap_or(&[]);
+            parse_verneed(
+                section_slice(data, s.offset, s.size),
+                dynstr,
+                le,
+                &mut symbol_versions,
+            );
+        }
+
         if s.sh_type == SHT_DYNAMIC {
             let dynstr = raw_secs
                 .get(s.link as usize)
@@ -331,6 +346,12 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         "none"
     };
 
+    let max_glibc = symbol_versions
+        .iter()
+        .filter(|v| v.starts_with("GLIBC_"))
+        .max_by(|a, b| compare_glibc_version(a, b))
+        .cloned();
+
     Ok(BinaryReport {
         format: if bits == 64 { "ELF64" } else { "ELF32" }.to_string(),
         arch,
@@ -342,6 +363,10 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         fat_asymmetry: Vec::new(),
         interp,
         build_id,
+        uuid: None,
+        min_os: None,
+        symbol_versions,
+        max_glibc,
         init_array_count,
         ifunc_count,
         overlay_bytes: 0,
@@ -485,4 +510,65 @@ fn parse_dynamic(
         }
         pos += step;
     }
+}
+
+fn parse_verneed(verneed: &[u8], dynstr: &[u8], le: bool, out: &mut BTreeSet<String>) {
+    let mut vn_off = 0usize;
+    for _ in 0..256 {
+        if vn_off.saturating_add(16) > verneed.len() {
+            break;
+        }
+        let vn_cnt = read_u16(verneed, vn_off + 2, le).unwrap_or(0) as usize;
+        let vn_aux = read_u32(verneed, vn_off + 8, le).unwrap_or(0) as usize;
+        let vn_next = read_u32(verneed, vn_off + 12, le).unwrap_or(0) as usize;
+        if vn_aux > 0 {
+            let mut aux_off = vn_off.saturating_add(vn_aux);
+            for _ in 0..vn_cnt.min(512) {
+                if aux_off.saturating_add(16) > verneed.len() {
+                    break;
+                }
+                let vna_name = read_u32(verneed, aux_off + 8, le).unwrap_or(0) as usize;
+                let vna_next = read_u32(verneed, aux_off + 12, le).unwrap_or(0) as usize;
+                if let Some(name) = read_cstr(dynstr, vna_name) {
+                    if !name.is_empty() {
+                        out.insert(name);
+                    }
+                }
+                if vna_next == 0 {
+                    break;
+                }
+                let Some(next) = aux_off.checked_add(vna_next) else {
+                    break;
+                };
+                if next <= aux_off {
+                    break;
+                }
+                aux_off = next;
+            }
+        }
+        if vn_next == 0 {
+            break;
+        }
+        let Some(next) = vn_off.checked_add(vn_next) else {
+            break;
+        };
+        if next <= vn_off {
+            break;
+        }
+        vn_off = next;
+    }
+}
+
+pub fn parse_glibc_tuple(s: &str) -> (u32, u32, u32) {
+    let trimmed = s.strip_prefix("GLIBC_").unwrap_or(s);
+    let mut parts = trimmed.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+pub fn compare_glibc_version(a: &str, b: &str) -> std::cmp::Ordering {
+    parse_glibc_tuple(a).cmp(&parse_glibc_tuple(b))
 }

@@ -1,0 +1,104 @@
+name: reproof binary diff
+description: Zero-dependency binary supply-chain diff, hardening regression gate, and SARIF uploader
+branding:
+  icon: shield
+  color: red
+inputs:
+  mode:
+    description: "Command mode: diff, verify, or scan"
+    required: false
+    default: "diff"
+  old:
+    description: "Path to baseline binary (mode=diff)"
+    required: false
+    default: ""
+  new:
+    description: "Path to candidate binary (mode=diff|verify)"
+    required: false
+    default: ""
+  baseline:
+    description: "Path to baseline JSON lockfile (mode=verify)"
+    required: false
+    default: ""
+  dir:
+    description: "Directory to scan (mode=scan)"
+    required: false
+    default: "."
+  format:
+    description: "Output format: table, json, sarif, or html"
+    required: false
+    default: "table"
+  fail-on:
+    description: "Fail threshold: low, medium, high, or critical"
+    required: false
+    default: "high"
+  policy:
+    description: "Optional path to .reproof.toml policy file"
+    required: false
+    default: ""
+  out:
+    description: "Optional output file path"
+    required: false
+    default: ""
+  version:
+    description: "reproof release version (without v prefix)"
+    required: false
+    default: "1.2.0"
+runs:
+  using: composite
+  steps:
+    - name: Install reproof
+      shell: bash
+      env:
+        VER: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        case "${RUNNER_OS}" in
+          Linux) os="linux"; ext="tar.gz" ;;
+          macOS) os="darwin"; ext="tar.gz" ;;
+          Windows) os="windows"; ext="zip" ;;
+          *) echo "Unsupported OS: ${RUNNER_OS}"; exit 1 ;;
+        esac
+        case "${RUNNER_ARCH}" in
+          X64) arch="amd64" ;;
+          ARM64) arch="arm64" ;;
+          *) echo "Unsupported arch: ${RUNNER_ARCH}"; exit 1 ;;
+        esac
+        asset="reproof_${VER}_${os}_${arch}.${ext}"
+        base="https://github.com/Uhudsavasindankacanokcu2/reproof/releases/download/v${VER}"
+        tmp="$(mktemp -d)"
+        curl -fsSL "${base}/${asset}" -o "${tmp}/${asset}"
+        curl -fsSL "${base}/SHA256SUMS" -o "${tmp}/SHA256SUMS"
+        (cd "${tmp}" && grep " ${asset}$" SHA256SUMS | sha256sum -c -)
+        mkdir -p "${RUNNER_TEMP}/reproof-bin"
+        if [ "${ext}" = "zip" ]; then
+          7z x "${tmp}/${asset}" -o"${RUNNER_TEMP}/reproof-bin" -y > /dev/null
+        else
+          tar -xzf "${tmp}/${asset}" -C "${RUNNER_TEMP}/reproof-bin"
+        fi
+        echo "${RUNNER_TEMP}/reproof-bin" >> "${GITHUB_PATH}"
+    - name: Run reproof
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        OLD_BIN: ${{ inputs.old }}
+        NEW_BIN: ${{ inputs.new }}
+        BASE_JSON: ${{ inputs.baseline }}
+        SCAN_DIR: ${{ inputs.dir }}
+        FMT: ${{ inputs.format }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        POLICY: ${{ inputs.policy }}
+        OUT: ${{ inputs.out }}
+      run: |
+        set -euo pipefail
+        args=()
+        [ -n "${FMT}" ] && args+=(--format "${FMT}")
+        [ -n "${FAIL_ON}" ] && args+=(--fail-on "${FAIL_ON}")
+        [ -n "${POLICY}" ] && [ "${MODE}" != "scan" ] && args+=(--policy "${POLICY}")
+        [ -n "${OUT}" ] && [ "${MODE}" != "scan" ] && args+=(--out "${OUT}")
+        case "${MODE}" in
+          diff) reproof diff "${args[@]}" "${OLD_BIN}" "${NEW_BIN}" ;;
+          verify) reproof verify "${args[@]}" "${BASE_JSON}" "${NEW_BIN}" ;;
+          scan) reproof scan "${args[@]}" "${SCAN_DIR}" ;;
+          *) echo "Unknown mode: ${MODE}"; exit 1 ;;
+        esac

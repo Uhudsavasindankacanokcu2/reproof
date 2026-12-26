@@ -1,7 +1,7 @@
 class Reproof < Formula
   desc "Zero-dependency binary supply-chain diff and hardening verifier"
   homepage "https://github.com/Uhudsavasindankacanokcu2/reproof"
-  version "1.1.0"
+  version "1.2.0"
   license "MIT"
 
   on_macos do

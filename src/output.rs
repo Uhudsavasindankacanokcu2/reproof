@@ -49,6 +49,15 @@ pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
     if let Some(bid) = &r.build_id {
         s.push_str(&format!("build-id: {bid}\n"));
     }
+    if let Some(uuid) = &r.uuid {
+        s.push_str(&format!("uuid:     {uuid}\n"));
+    }
+    if let Some(minos) = &r.min_os {
+        s.push_str(&format!("min-os:   {minos}\n"));
+    }
+    if let Some(glibc) = &r.max_glibc {
+        s.push_str(&format!("glibc:    {glibc}\n"));
+    }
     if let Some(ip) = &r.interp {
         s.push_str(&format!("interp:   {ip}\n"));
     }
@@ -70,6 +79,9 @@ pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
             r.hardening.signing_id.as_deref().unwrap_or("-"),
             r.hardening.team_id.as_deref().unwrap_or("-"),
         ));
+    }
+    if let Some(ps) = &r.hardening.pe_signer {
+        s.push_str(&format!("signer:   {ps}\n"));
     }
     if !r.hardening.entitlements.is_empty() {
         let ents: Vec<&str> = r
@@ -141,7 +153,7 @@ pub fn render_inspect_json(path: &str, r: &BinaryReport) -> String {
     let packers: Vec<String> = r.packers.iter().map(|x| json_escape(x)).collect();
     let asym: Vec<String> = r.fat_asymmetry.iter().map(|x| json_escape(x)).collect();
     format!(
-        "{{\"path\":{},\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"ifunc_count\":{},\"init_array_count\":{},\"overlay_bytes\":{},\"packers\":[{}],\"fat_asymmetry\":[{}],\"team_id\":{},\"signing_id\":{},\"entitlements\":[{}],\"sections\":{},\"imports\":{},\"exports\":{},\"libraries\":[{}]}}\n",
+        "{{\"path\":{},\"format\":{},\"arch\":{},\"bits\":{},\"endian\":{},\"size\":{},\"sha256\":{},\"uuid\":{},\"min_os\":{},\"max_glibc\":{},\"pe_signer\":{},\"ifunc_count\":{},\"init_array_count\":{},\"overlay_bytes\":{},\"packers\":[{}],\"fat_asymmetry\":[{}],\"team_id\":{},\"signing_id\":{},\"entitlements\":[{}],\"sections\":{},\"imports\":{},\"exports\":{},\"libraries\":[{}]}}\n",
         json_escape(path),
         json_escape(&r.format),
         json_escape(&r.arch),
@@ -149,6 +161,23 @@ pub fn render_inspect_json(path: &str, r: &BinaryReport) -> String {
         json_escape(&r.endian),
         r.size,
         json_escape(&r.sha256),
+        r.uuid
+            .as_deref()
+            .map(json_escape)
+            .unwrap_or_else(|| "null".to_string()),
+        r.min_os
+            .as_deref()
+            .map(json_escape)
+            .unwrap_or_else(|| "null".to_string()),
+        r.max_glibc
+            .as_deref()
+            .map(json_escape)
+            .unwrap_or_else(|| "null".to_string()),
+        r.hardening
+            .pe_signer
+            .as_deref()
+            .map(json_escape)
+            .unwrap_or_else(|| "null".to_string()),
         r.ifunc_count,
         r.init_array_count,
         r.overlay_bytes,
@@ -265,9 +294,24 @@ pub fn render_diff_table(d: &DiffReport) -> String {
             f.message
         ));
     }
+    if !d.section_deltas.is_empty() {
+        s.push_str("\nsection deltas:\n");
+        for sd in d.section_deltas.iter().take(10) {
+            s.push_str(&format!(
+                "  {:<9} {:<24} {} -> {} B (entropy {:.2} -> {:.2})\n",
+                sd.status,
+                &sd.name[..sd.name.len().min(24)],
+                sd.old_size,
+                sd.new_size,
+                sd.old_entropy,
+                sd.new_entropy
+            ));
+        }
+    }
     s.push_str(&format!(
-        "\nsummary: {} finding(s), +{} / -{} libs, +{} / -{} imports, +{} urls, +{} ips\n",
+        "\nsummary: {} finding(s), {} section delta(s), +{} / -{} libs, +{} / -{} imports, +{} urls, +{} ips\n",
         d.findings.len(),
+        d.section_deltas.len(),
         d.added_libraries.len(),
         d.removed_libraries.len(),
         d.added_imports.len(),
@@ -292,8 +336,23 @@ pub fn render_diff_json(d: &DiffReport) -> String {
             )
         })
         .collect();
+    let deltas: Vec<String> = d
+        .section_deltas
+        .iter()
+        .map(|sd| {
+            format!(
+                "{{\"name\":{},\"status\":{},\"old_size\":{},\"new_size\":{},\"old_entropy\":{:.4},\"new_entropy\":{:.4}}}",
+                json_escape(&sd.name),
+                json_escape(&sd.status),
+                sd.old_size,
+                sd.new_size,
+                sd.old_entropy,
+                sd.new_entropy
+            )
+        })
+        .collect();
     format!(
-        "{{\"old_path\":{},\"new_path\":{},\"old_sha256\":{},\"new_sha256\":{},\"format\":{},\"arch\":{},\"risk\":{},\"findings\":[{}]}}\n",
+        "{{\"old_path\":{},\"new_path\":{},\"old_sha256\":{},\"new_sha256\":{},\"format\":{},\"arch\":{},\"risk\":{},\"findings\":[{}],\"section_deltas\":[{}]}}\n",
         json_escape(&d.old_path),
         json_escape(&d.new_path),
         json_escape(&d.old_sha256),
@@ -301,7 +360,8 @@ pub fn render_diff_json(d: &DiffReport) -> String {
         json_escape(&d.format),
         json_escape(&d.arch),
         json_escape(d.max_severity.as_str()),
-        findings.join(",")
+        findings.join(","),
+        deltas.join(",")
     )
 }
 
@@ -320,7 +380,7 @@ pub fn render_diff_sarif(d: &DiffReport) -> String {
         })
         .collect();
     format!(
-        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"reproof\",\"version\":\"1.1.0\"}}}},\"results\":[{}]}}]\n}}\n",
+        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"reproof\",\"version\":\"1.2.0\"}}}},\"results\":[{}]}}]\n}}\n",
         results.join(",")
     )
 }
@@ -353,8 +413,24 @@ pub fn render_diff_html(d: &DiffReport) -> String {
             "<tr><td colspan=\"4\" style=\"color:#3fb950\">no regressions detected</td></tr>",
         );
     }
+    let mut delta_html = String::new();
+    if !d.section_deltas.is_empty() {
+        delta_html.push_str("<h2 style=\"margin-top:24px;font-size:15px\">Section Deltas</h2><table><thead><tr><th>Status</th><th>Section</th><th>Size (bytes)</th><th>Entropy</th></tr></thead><tbody>");
+        for sd in &d.section_deltas {
+            delta_html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{} &rarr; {}</td><td>{:.2} &rarr; {:.2}</td></tr>\n",
+                html_escape(&sd.status),
+                html_escape(&sd.name),
+                sd.old_size,
+                sd.new_size,
+                sd.old_entropy,
+                sd.new_entropy
+            ));
+        }
+        delta_html.push_str("</tbody></table>");
+    }
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>reproof diff</title><style>body{{background:#0d1117;color:#e6edf3;font-family:ui-monospace,Menlo,monospace;margin:24px;font-size:13px}}table{{width:100%;border-collapse:collapse;background:#161b22;border:1px solid #30363d}}th,td{{padding:9px 12px;border-bottom:1px solid #21262d;text-align:left}}th{{color:#8b949e;font-size:11px;text-transform:uppercase}}</style></head><body><h1>reproof diff <span style=\"color:{badge_color}\">[{}]</span></h1><p style=\"color:#8b949e\">old: {} ({}) &rarr; new: {} ({})</p><table><thead><tr><th>Severity</th><th>Rule</th><th>Finding</th><th>Detail</th></tr></thead><tbody>{rows}</tbody></table></body></html>\n",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>reproof diff</title><style>body{{background:#0d1117;color:#e6edf3;font-family:ui-monospace,Menlo,monospace;margin:24px;font-size:13px}}table{{width:100%;border-collapse:collapse;background:#161b22;border:1px solid #30363d}}th,td{{padding:9px 12px;border-bottom:1px solid #21262d;text-align:left}}th{{color:#8b949e;font-size:11px;text-transform:uppercase}}</style></head><body><h1>reproof diff <span style=\"color:{badge_color}\">[{}]</span></h1><p style=\"color:#8b949e\">old: {} ({}) &rarr; new: {} ({})</p><table><thead><tr><th>Severity</th><th>Rule</th><th>Finding</th><th>Detail</th></tr></thead><tbody>{rows}</tbody></table>{delta_html}</body></html>\n",
         html_escape(d.max_severity.as_str()),
         html_escape(&d.old_path),
         html_escape(&d.old_sha256[..d.old_sha256.len().min(16)]),

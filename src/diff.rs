@@ -50,6 +50,16 @@ pub struct Finding {
 }
 
 #[derive(Debug, Clone)]
+pub struct SectionDelta {
+    pub name: String,
+    pub status: String, // "added", "removed", "modified"
+    pub old_size: u64,
+    pub new_size: u64,
+    pub old_entropy: f64,
+    pub new_entropy: f64,
+}
+
+#[derive(Debug, Clone)]
 pub struct DiffReport {
     pub old_path: String,
     pub new_path: String,
@@ -61,6 +71,7 @@ pub struct DiffReport {
     pub arch: String,
     pub max_severity: Severity,
     pub findings: Vec<Finding>,
+    pub section_deltas: Vec<SectionDelta>,
     pub added_libraries: Vec<String>,
     pub removed_libraries: Vec<String>,
     pub added_imports: Vec<String>,
@@ -225,6 +236,40 @@ pub fn compare(
                 severity: Severity::High,
                 message: format!("Signing identifier changed: {osid} -> {nsid}"),
                 detail: "CodeDirectory identifier differs from baseline".to_string(),
+            });
+        }
+    }
+
+    if let (Some(ops), Some(nps)) = (&old.hardening.pe_signer, &new.hardening.pe_signer) {
+        if ops != nps {
+            findings.push(Finding {
+                rule_id: "hardening/pe-signer-changed".to_string(),
+                severity: Severity::Critical,
+                message: format!("PE Authenticode signer changed: {ops} -> {nps}"),
+                detail: "certificate subject mismatch indicates re-signing or publisher swap"
+                    .to_string(),
+            });
+        }
+    }
+
+    if let (Some(og), Some(ng)) = (&old.max_glibc, &new.max_glibc) {
+        if crate::format::elf::compare_glibc_version(ng, og) == std::cmp::Ordering::Greater {
+            findings.push(Finding {
+                rule_id: "deps/glibc-bump".to_string(),
+                severity: Severity::High,
+                message: format!("Minimum required GLIBC version bumped: {og} -> {ng}"),
+                detail: "binary will fail to run on older Linux distributions".to_string(),
+            });
+        }
+    }
+
+    if let (Some(omo), Some(nmo)) = (&old.min_os, &new.min_os) {
+        if omo != nmo {
+            findings.push(Finding {
+                rule_id: "macho/minos-bumped".to_string(),
+                severity: Severity::Low,
+                message: format!("Mach-O deployment target changed: {omo} -> {nmo}"),
+                detail: "LC_BUILD_VERSION minos/sdk differs from baseline".to_string(),
             });
         }
     }
@@ -414,11 +459,21 @@ pub fn compare(
         }
     }
 
-    // 5. Section entropy spikes & new high-entropy sections.
+    // 5. Section entropy spikes, new high-entropy sections & full section deltas.
     let old_secs: BTreeMap<&str, _> = old.sections.iter().map(|s| (s.name.as_str(), s)).collect();
+    let new_secs: BTreeMap<&str, _> = new.sections.iter().map(|s| (s.name.as_str(), s)).collect();
+    let mut section_deltas = Vec::new();
     for nsec in &new.sections {
         match old_secs.get(nsec.name.as_str()) {
             None => {
+                section_deltas.push(SectionDelta {
+                    name: nsec.name.clone(),
+                    status: "added".to_string(),
+                    old_size: 0,
+                    new_size: nsec.size,
+                    old_entropy: 0.0,
+                    new_entropy: nsec.entropy,
+                });
                 if nsec.entropy >= 7.2 && nsec.size >= 128 {
                     findings.push(Finding {
                         rule_id: "sections/new-high-entropy".to_string(),
@@ -445,6 +500,16 @@ pub fn compare(
             }
             Some(osec) => {
                 let delta = nsec.entropy - osec.entropy;
+                if osec.sha256 != nsec.sha256 || osec.size != nsec.size || delta.abs() >= 0.01 {
+                    section_deltas.push(SectionDelta {
+                        name: nsec.name.clone(),
+                        status: "modified".to_string(),
+                        old_size: osec.size,
+                        new_size: nsec.size,
+                        old_entropy: osec.entropy,
+                        new_entropy: nsec.entropy,
+                    });
+                }
                 if delta >= 0.8 && nsec.size >= 128 {
                     findings.push(Finding {
                         rule_id: "sections/entropy-spike".to_string(),
@@ -457,6 +522,18 @@ pub fn compare(
                     });
                 }
             }
+        }
+    }
+    for osec in &old.sections {
+        if !new_secs.contains_key(osec.name.as_str()) {
+            section_deltas.push(SectionDelta {
+                name: osec.name.clone(),
+                status: "removed".to_string(),
+                old_size: osec.size,
+                new_size: 0,
+                old_entropy: osec.entropy,
+                new_entropy: 0.0,
+            });
         }
     }
 
@@ -519,6 +596,7 @@ pub fn compare(
         arch: new.arch.clone(),
         max_severity,
         findings,
+        section_deltas,
         added_libraries,
         removed_libraries,
         added_imports,
@@ -528,18 +606,40 @@ pub fn compare(
     }
 }
 
-pub fn apply_policy(report: &mut DiffReport, ignore_rules: &[String], ignore_urls: &[String]) {
-    if ignore_rules.is_empty() && ignore_urls.is_empty() {
-        return;
+pub fn apply_policy(
+    report: &mut DiffReport,
+    ignore_rules: &[String],
+    ignore_urls: &[String],
+    max_glibc_limit: Option<&str>,
+    new_max_glibc: Option<&str>,
+) {
+    if let (Some(limit), Some(actual)) = (max_glibc_limit, new_max_glibc) {
+        if crate::format::elf::compare_glibc_version(actual, limit) == std::cmp::Ordering::Greater {
+            report.findings.push(Finding {
+                rule_id: "policy/glibc-exceeded".to_string(),
+                severity: Severity::High,
+                message: format!("GLIBC requirement {actual} exceeds policy max_glibc ({limit})"),
+                detail: "policy ceiling violated in .reproof.toml".to_string(),
+            });
+        }
     }
-    report.findings.retain(|f| {
-        if ignore_rules.iter().any(|r| r == &f.rule_id) {
-            return false;
-        }
-        if f.rule_id == "strings/new-url" && ignore_urls.iter().any(|sub| f.message.contains(sub)) {
-            return false;
-        }
-        true
+    if !ignore_rules.is_empty() || !ignore_urls.is_empty() {
+        report.findings.retain(|f| {
+            if ignore_rules.iter().any(|r| r == &f.rule_id) {
+                return false;
+            }
+            if f.rule_id == "strings/new-url"
+                && ignore_urls.iter().any(|sub| f.message.contains(sub))
+            {
+                return false;
+            }
+            true
+        });
+    }
+    report.findings.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then_with(|| a.rule_id.cmp(&b.rule_id))
     });
     report.max_severity = report
         .findings
