@@ -112,6 +112,139 @@ pub fn render_cyclonedx_sbom(path: &str, version: &str, r: &BinaryReport) -> Str
     )
 }
 
+pub fn render_spdx_sbom(path: &str, version: &str, report: &BinaryReport) -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path);
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let created = spdx_timestamp(elapsed.as_secs());
+    let namespace = format!(
+        "https://spdx.org/spdxdocs/reproof-{}-{}-{}",
+        report.sha256,
+        std::process::id(),
+        elapsed.as_nanos()
+    );
+
+    let mut packages = vec![format!(
+        r#"{{"SPDXID":"SPDXRef-Binary","name":{},"downloadLocation":"NOASSERTION","filesAnalyzed":false,"checksums":[{{"algorithm":"SHA256","checksumValue":{}}}]}}"#,
+        json_escape(name),
+        json_escape(&report.sha256)
+    )];
+    let mut relationships = Vec::new();
+    let mut dependency = |name: &str, module_version: Option<&str>| {
+        let id = format!("SPDXRef-Dependency-{}", packages.len());
+        let identifier = json_escape(&id);
+        let module_fields = module_version.map_or_else(String::new, |module_version| {
+            let module_path = name.split('/').map(purl_component).collect::<Vec<_>>().join("/");
+            let module_purl_version = purl_component(module_version);
+            let purl = format!("pkg:golang/{module_path}@{module_purl_version}");
+            format!(
+                r#","versionInfo":{},"externalRefs":[{{"referenceCategory":"PACKAGE-MANAGER","referenceType":"purl","referenceLocator":{}}}]"#,
+                json_escape(module_version),
+                json_escape(&purl)
+            )
+        });
+        packages.push(format!(
+            r#"{{"SPDXID":{identifier},"name":{},"downloadLocation":"NOASSERTION","filesAnalyzed":false{module_fields}}}"#,
+            json_escape(name)
+        ));
+        relationships.push(format!(
+            r#"{{"spdxElementId":"SPDXRef-Binary","relationshipType":"DEPENDS_ON","relatedSpdxElement":{identifier}}}"#
+        ));
+    };
+    for (name, version) in &report.go_deps {
+        dependency(name, Some(version));
+    }
+    for name in &report.libraries {
+        dependency(name, None);
+    }
+
+    format!(
+        concat!(
+            "{{\n",
+            r#"  "spdxVersion":"SPDX-2.3","dataLicense":"CC0-1.0","SPDXID":"SPDXRef-DOCUMENT","#,
+            "\n",
+            r#"  "name":{},"documentNamespace":{},"#,
+            "\n",
+            r#"  "creationInfo":{{"created":{},"creators":[{}]}},"#,
+            "\n",
+            r#"  "documentDescribes":["SPDXRef-Binary"],"packages":[{}],"relationships":[{}]"#,
+            "\n",
+            "}}\n"
+        ),
+        json_escape(name),
+        json_escape(&namespace),
+        json_escape(&created),
+        json_escape(&format!("Tool: reproof-{version}")),
+        packages.join(","),
+        relationships.join(",")
+    )
+}
+
+fn purl_component(value: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            write!(encoded, "%{byte:02X}").expect("writing to a String cannot fail");
+        }
+    }
+    encoded
+}
+
+fn spdx_timestamp(seconds: u64) -> String {
+    let mut days = seconds / 86_400;
+    let mut year = 1970_u64;
+    // A 400-year Gregorian cycle has 146,097 days.
+    year += 400 * (days / 146_097);
+    days %= 146_097;
+    loop {
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let year_days = if leap { 366 } else { 365 };
+        if days < year_days {
+            let month_days = [
+                31,
+                if leap { 29 } else { 28 },
+                31,
+                30,
+                31,
+                30,
+                31,
+                31,
+                30,
+                31,
+                30,
+                31,
+            ];
+            for (month, count) in month_days.into_iter().enumerate() {
+                if days < count {
+                    return format!(
+                        "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                        month + 1,
+                        days + 1,
+                        seconds / 3600 % 24,
+                        seconds / 60 % 60,
+                        seconds % 60
+                    );
+                }
+                days -= count;
+            }
+            unreachable!("day falls within the year");
+        }
+        days -= year_days;
+        year += 1;
+    }
+}
+
 pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
     let mut s = String::new();
     s.push_str(&format!("file:     {path}\n"));

@@ -346,6 +346,14 @@ fn get_opt_str(obj: &BTreeMap<String, JVal>, key: &str) -> Option<String> {
     obj.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
 }
 
+#[cfg(test)]
+pub(crate) fn is_json_object(raw: &str) -> bool {
+    let mut parser = Parser::new(raw);
+    let is_object = matches!(parser.parse_val(), Ok(JVal::Obj(_)));
+    parser.ws();
+    is_object && parser.i == raw.len()
+}
+
 pub fn from_baseline_json(raw: &str) -> Result<BinaryReport, String> {
     let mut p = Parser::new(raw);
     let val = p.parse_val()?;

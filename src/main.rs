@@ -25,7 +25,7 @@ Usage:
   reproof inspect [--format table|json] [--slice arch] <binary>
   reproof diff [flags] <old-binary> <new-binary>
   reproof repro [--format table|json] [--slice arch] <build-a> <build-b>
-  reproof sbom [--out path] [--slice arch] <binary>
+  reproof sbom [--format cyclonedx|spdx] [--out path] [--slice arch] <binary>
   reproof baseline [--slice arch] [--out path] <binary>
   reproof verify [flags] <baseline.json> <binary>
   reproof scan [--format table|json] [--fail-on sev] <dir>
@@ -77,12 +77,23 @@ fn main() {
 }
 
 fn cmd_sbom(args: &[String]) -> i32 {
+    let mut output_format = "cyclonedx";
     let mut out_path: Option<String> = None;
     let mut slice: Option<String> = None;
     let mut path: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--format" => {
+                match args.get(i + 1).map(String::as_str) {
+                    Some(value @ ("cyclonedx" | "spdx")) => output_format = value,
+                    _ => {
+                        eprintln!("reproof: --format requires cyclonedx or spdx");
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
             "--out" | "-o" => {
                 let Some(v) = args.get(i + 1) else {
                     eprintln!("reproof: --out requires a path");
@@ -106,7 +117,7 @@ fn cmd_sbom(args: &[String]) -> i32 {
         }
     }
     let Some(p) = path else {
-        eprintln!("reproof: usage: reproof sbom [--out path] [--slice arch] <binary>");
+        eprintln!("reproof: usage: reproof sbom [--format cyclonedx|spdx] [--out path] [--slice arch] <binary>");
         return 2;
     };
     let data = match fs::read(&p) {
@@ -123,7 +134,11 @@ fn cmd_sbom(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let bom = output::render_cyclonedx_sbom(&p, VERSION, &rep);
+    let bom = if output_format == "spdx" {
+        output::render_spdx_sbom(&p, VERSION, &rep)
+    } else {
+        output::render_cyclonedx_sbom(&p, VERSION, &rep)
+    };
     if let Some(op) = out_path {
         if let Err(e) = fs::write(&op, bom) {
             eprintln!("reproof: write {op}: {e}");
@@ -1189,6 +1204,67 @@ mod tests {
             .findings
             .iter()
             .any(|f| f.rule_id == "hardening/preinit-array-added"));
+    }
+
+    #[test]
+    fn sbom_spdx_includes_binary_checksum_and_dependencies() {
+        let mut report =
+            format::parse(&synth::build_elf64_full(true, None, true, true, true)).unwrap();
+        report
+            .go_deps
+            .insert("example.com/module".into(), "v2.0.0+incompatible".into());
+        report.libraries.insert("libexample.so".into());
+        let document = output::render_spdx_sbom("dist/app", VERSION, &report);
+        assert!(json::is_json_object(&document));
+        assert!(document.contains(r#""spdxVersion":"SPDX-2.3""#));
+        assert!(document.contains(r#""SPDXID":"SPDXRef-Binary","name":"app""#));
+        assert!(document.contains(&format!(
+            r#""algorithm":"SHA256","checksumValue":"{}""#,
+            report.sha256
+        )));
+        assert!(document.contains(
+            r#""referenceType":"purl","referenceLocator":"pkg:golang/example.com/module@v2.0.0%2Bincompatible""#
+        ));
+        assert!(document.contains(r#""versionInfo":"v2.0.0+incompatible""#));
+        assert!(document.contains(r#""name":"libexample.so""#));
+        assert!(document.contains(r#""relationshipType":"DEPENDS_ON""#));
+        assert!(document.contains(r#""documentDescribes":["SPDXRef-Binary"]"#));
+    }
+
+    #[test]
+    fn sbom_cli_preserves_cyclonedx_and_rejects_invalid_formats() {
+        let directory = std::env::temp_dir().join(format!("reproof-sbom-test-{}", process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let binary = directory.join("app");
+        let bom = directory.join("app.json");
+        fs::write(
+            &binary,
+            synth::build_elf64_full(true, None, true, true, true),
+        )
+        .unwrap();
+        let args = |option: &[&str]| {
+            option
+                .iter()
+                .map(|arg| arg.to_string())
+                .chain([
+                    "--out".to_string(),
+                    bom.display().to_string(),
+                    binary.display().to_string(),
+                ])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cmd_sbom(&args(&[])), 0);
+        let default = fs::read_to_string(&bom).unwrap();
+        assert!(default.contains(r#""bomFormat": "CycloneDX""#));
+        assert_eq!(cmd_sbom(&args(&["--format", "cyclonedx"])), 0);
+        assert_eq!(fs::read_to_string(&bom).unwrap(), default);
+        assert_eq!(cmd_sbom(&args(&["--format", "spdx"])), 0);
+        assert!(fs::read_to_string(&bom).unwrap().contains("SPDX-2.3"));
+        fs::remove_file(&bom).unwrap();
+        assert_eq!(cmd_sbom(&args(&["--format", "unknown"])), 2);
+        assert_eq!(cmd_sbom(&["--format".into()]), 2);
+        assert!(!bom.exists());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
