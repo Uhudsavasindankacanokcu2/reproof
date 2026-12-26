@@ -1,3 +1,4 @@
+pub mod dwarf;
 pub mod elf;
 pub mod gobuild;
 pub mod macho;
@@ -55,6 +56,7 @@ pub struct BinaryReport {
     pub symbol_versions: BTreeSet<String>,
     pub max_glibc: Option<String>,
     pub compiler: Option<String>,
+    pub dwarf_producer: Option<String>,
     pub go_deps: BTreeMap<String, String>,
     pub init_array_count: usize,
     pub preinit_array_count: usize,
@@ -96,7 +98,7 @@ pub fn parse_with_slice(data: &[u8], wanted_slice: Option<&str>) -> Result<Binar
     };
 
     let (compiler, go_deps) = gobuild::extract_toolchain_and_go_deps(data, &report.sections);
-    report.compiler = compiler;
+    report.compiler = compiler.or_else(|| report.dwarf_producer.clone());
     report.go_deps = go_deps;
     report.size = data.len() as u64;
     report.sha256 = file_hash;

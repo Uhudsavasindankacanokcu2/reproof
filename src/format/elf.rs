@@ -199,6 +199,10 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
     let mut preinit_array_count: usize = 0;
     let mut ifunc_count: usize = 0;
     let mut symbol_versions = BTreeSet::new();
+    let mut dbg_info: &[u8] = &[];
+    let mut dbg_abbrev: &[u8] = &[];
+    let mut dbg_str: &[u8] = &[];
+    let mut dbg_line_str: &[u8] = &[];
 
     for s in &raw_secs {
         let name = read_cstr(shstrtab, s.name_off as usize).unwrap_or_default();
@@ -208,6 +212,13 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
             }
             if s.size > 0 {
                 let body = section_slice(data, s.offset, s.size);
+                match name.as_str() {
+                    ".debug_info" => dbg_info = body,
+                    ".debug_abbrev" => dbg_abbrev = body,
+                    ".debug_str" => dbg_str = body,
+                    ".debug_line_str" => dbg_line_str = body,
+                    _ => {}
+                }
                 let writable = (s.flags & SHF_WRITE) != 0;
                 let executable = (s.flags & SHF_EXECINSTR) != 0;
                 if writable && executable {
@@ -365,6 +376,12 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         .max_by(|a, b| compare_glibc_version(a, b))
         .cloned();
 
+    let dwarf_producer = if !dbg_info.is_empty() && !dbg_abbrev.is_empty() {
+        super::dwarf::extract_producer(dbg_info, dbg_abbrev, dbg_str, dbg_line_str, le)
+    } else {
+        None
+    };
+
     Ok(BinaryReport {
         format: if bits == 64 { "ELF64" } else { "ELF32" }.to_string(),
         arch,
@@ -381,6 +398,7 @@ pub fn parse(data: &[u8]) -> Result<BinaryReport, String> {
         symbol_versions,
         max_glibc,
         compiler: None,
+        dwarf_producer,
         go_deps: std::collections::BTreeMap::new(),
         init_array_count,
         preinit_array_count,

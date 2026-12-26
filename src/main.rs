@@ -16,15 +16,16 @@ use std::time::Instant;
 use diff::Severity;
 use output::ScanEntry;
 
-const VERSION: &str = "1.4.0";
+const VERSION: &str = "1.5.0";
 
 const USAGE: &str = "\
-reproof - binary supply-chain diff, hardening, and reproducibility verifier
+reproof - binary supply-chain diff, hardening, SBOM, and reproducibility verifier
 
 Usage:
   reproof inspect [--format table|json] [--slice arch] <binary>
   reproof diff [flags] <old-binary> <new-binary>
   reproof repro [--format table|json] [--slice arch] <build-a> <build-b>
+  reproof sbom [--out path] [--slice arch] <binary>
   reproof baseline [--slice arch] [--out path] <binary>
   reproof verify [flags] <baseline.json> <binary>
   reproof scan [--format table|json] [--fail-on sev] <dir>
@@ -52,6 +53,7 @@ fn main() {
         "inspect" => cmd_inspect(&args[1..]),
         "diff" => cmd_diff(&args[1..]),
         "repro" => cmd_repro(&args[1..]),
+        "sbom" => cmd_sbom(&args[1..]),
         "baseline" => cmd_baseline(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "scan" => cmd_scan(&args[1..]),
@@ -72,6 +74,65 @@ fn main() {
     if code != 0 {
         process::exit(code);
     }
+}
+
+fn cmd_sbom(args: &[String]) -> i32 {
+    let mut out_path: Option<String> = None;
+    let mut slice: Option<String> = None;
+    let mut path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" | "-o" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("reproof: --out requires a path");
+                    return 2;
+                };
+                out_path = Some(v.clone());
+                i += 2;
+            }
+            "--slice" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("reproof: --slice requires an arch");
+                    return 2;
+                };
+                slice = Some(v.clone());
+                i += 2;
+            }
+            p => {
+                path = Some(p.to_string());
+                i += 1;
+            }
+        }
+    }
+    let Some(p) = path else {
+        eprintln!("reproof: usage: reproof sbom [--out path] [--slice arch] <binary>");
+        return 2;
+    };
+    let data = match fs::read(&p) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("reproof: read {p}: {e}");
+            return 1;
+        }
+    };
+    let rep = match format::parse_with_slice(&data, slice.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("reproof: {p}: {e}");
+            return 1;
+        }
+    };
+    let bom = output::render_cyclonedx_sbom(&p, VERSION, &rep);
+    if let Some(op) = out_path {
+        if let Err(e) = fs::write(&op, bom) {
+            eprintln!("reproof: write {op}: {e}");
+            return 1;
+        }
+    } else {
+        print!("{bom}");
+    }
+    0
 }
 
 fn cmd_repro(args: &[String]) -> i32 {
@@ -1128,5 +1189,57 @@ mod tests {
             .findings
             .iter()
             .any(|f| f.rule_id == "hardening/preinit-array-added"));
+    }
+
+    #[test]
+    fn dwarf_v4_v5_producer_and_cyclonedx_sbom() {
+        // Synthetic DWARF v4 CU with DW_AT_producer (DW_FORM_strp)
+        let dbg_str = b"\0GNU C17 13.2.0 -O2 -fstack-protector-strong\0";
+        // Abbrev 1: DW_TAG_compile_unit (0x11), has_children=0, attr=DW_AT_producer(0x25) form=DW_FORM_strp(0x0e), 0, 0
+        let dbg_abbrev = [1u8, 0x11, 0x00, 0x25, 0x0e, 0x00, 0x00, 0x00];
+        let mut dbg_info_v4 = Vec::new();
+        dbg_info_v4.extend_from_slice(&12u32.to_le_bytes()); // unit_length
+        dbg_info_v4.extend_from_slice(&4u16.to_le_bytes()); // version 4
+        dbg_info_v4.extend_from_slice(&0u32.to_le_bytes()); // abbrev_offset
+        dbg_info_v4.push(8); // addr_size
+        dbg_info_v4.push(1); // abbrev code 1
+        dbg_info_v4.extend_from_slice(&1u32.to_le_bytes()); // strp offset 1
+        let prod4 = format::dwarf::extract_producer(&dbg_info_v4, &dbg_abbrev, dbg_str, &[], true);
+        assert_eq!(
+            prod4.as_deref(),
+            Some("GNU C17 13.2.0 -O2 -fstack-protector-strong")
+        );
+
+        // Synthetic DWARF v5 CU with DW_AT_producer (DW_FORM_line_strp = 0x1f)
+        let dbg_line_str = b"\0clang version 18.1.8\0";
+        let dbg_abbrev_v5 = [1u8, 0x11, 0x00, 0x25, 0x1f, 0x00, 0x00, 0x00];
+        let mut dbg_info_v5 = Vec::new();
+        dbg_info_v5.extend_from_slice(&13u32.to_le_bytes()); // unit_length
+        dbg_info_v5.extend_from_slice(&5u16.to_le_bytes()); // version 5
+        dbg_info_v5.push(0x01); // DW_UT_compile
+        dbg_info_v5.push(8); // addr_size
+        dbg_info_v5.extend_from_slice(&0u32.to_le_bytes()); // abbrev_offset
+        dbg_info_v5.push(1); // abbrev code 1
+        dbg_info_v5.extend_from_slice(&1u32.to_le_bytes()); // line_strp offset 1
+        let prod5 =
+            format::dwarf::extract_producer(&dbg_info_v5, &dbg_abbrev_v5, &[], dbg_line_str, true);
+        assert_eq!(prod5.as_deref(), Some("clang version 18.1.8"));
+
+        // Malformed DWARF never panics.
+        for bad in [&[][..], &[0xff, 0xff, 0xff, 0xff], &[10, 0, 0, 0, 5, 0]] {
+            let _ = format::dwarf::extract_producer(bad, bad, bad, bad, true);
+        }
+
+        // CycloneDX 1.5 SBOM emission & validity check.
+        let mut rep =
+            format::parse(&synth::build_elf64_full(true, None, true, true, true)).unwrap();
+        rep.go_deps
+            .insert("golang.org/x/crypto".to_string(), "v0.31.0".to_string());
+        rep.libraries.insert("libc.so.6".to_string());
+        let bom = output::render_cyclonedx_sbom("dist/app", VERSION, &rep);
+        assert!(bom.contains("\"bomFormat\": \"CycloneDX\""));
+        assert!(bom.contains("\"specVersion\": \"1.5\""));
+        assert!(bom.contains("pkg:golang/golang.org/x/crypto@v0.31.0"));
+        assert!(bom.contains("libc.so.6"));
     }
 }

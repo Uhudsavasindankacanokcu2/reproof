@@ -1,6 +1,6 @@
 [package]
 name = "reproof"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 description = "Zero-dependency binary supply-chain diff and hardening verifier for ELF, Mach-O, and PE binaries"
 license = "MIT"

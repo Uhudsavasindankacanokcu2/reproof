@@ -34,6 +34,84 @@ fn fmt_opt_bool(v: Option<bool>) -> &'static str {
     }
 }
 
+pub fn render_cyclonedx_sbom(path: &str, version: &str, r: &BinaryReport) -> String {
+    let app_name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path);
+
+    let mut props: Vec<(String, String)> = vec![
+        ("reproof:format".to_string(), r.format.clone()),
+        ("reproof:arch".to_string(), r.arch.clone()),
+        ("reproof:bits".to_string(), r.bits.to_string()),
+        ("reproof:size".to_string(), r.size.to_string()),
+    ];
+    if let Some(c) = &r.compiler {
+        props.push(("reproof:compiler".to_string(), c.clone()));
+    }
+    if let Some(dp) = &r.dwarf_producer {
+        props.push(("reproof:dwarf_producer".to_string(), dp.clone()));
+    }
+    if let Some(g) = &r.max_glibc {
+        props.push(("reproof:max_glibc".to_string(), g.clone()));
+    }
+    if let Some(v) = r.hardening.pie {
+        props.push(("reproof:pie".to_string(), v.to_string()));
+    }
+    if let Some(v) = r.hardening.nx {
+        props.push(("reproof:nx".to_string(), v.to_string()));
+    }
+    if let Some(relro) = &r.hardening.relro {
+        props.push(("reproof:relro".to_string(), relro.clone()));
+    }
+    if let Some(v) = r.hardening.code_signed {
+        props.push(("reproof:code_signed".to_string(), v.to_string()));
+    }
+    if let Some(tid) = &r.hardening.team_id {
+        props.push(("reproof:team_id".to_string(), tid.clone()));
+    }
+    if let Some(ps) = &r.hardening.pe_signer {
+        props.push(("reproof:pe_signer".to_string(), ps.clone()));
+    }
+
+    let props_json: Vec<String> = props
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "{{\"name\":{},\"value\":{}}}",
+                json_escape(k),
+                json_escape(v)
+            )
+        })
+        .collect();
+
+    let mut components: Vec<String> = Vec::new();
+    for (mod_path, ver) in &r.go_deps {
+        let purl = format!("pkg:golang/{mod_path}@{ver}");
+        components.push(format!(
+            "    {{\"type\":\"library\",\"name\":{},\"version\":{},\"purl\":{},\"properties\":[{{\"name\":\"reproof:source\",\"value\":\"go-buildinfo\"}}]}}",
+            json_escape(mod_path),
+            json_escape(ver),
+            json_escape(&purl),
+        ));
+    }
+    for lib in &r.libraries {
+        components.push(format!(
+            "    {{\"type\":\"library\",\"name\":{},\"scope\":\"required\",\"properties\":[{{\"name\":\"reproof:source\",\"value\":\"dynamic-link\"}}]}}",
+            json_escape(lib),
+        ));
+    }
+
+    format!(
+        "{{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.5\",\n  \"version\": 1,\n  \"metadata\": {{\n    \"tools\": [\n      {{\"vendor\": \"reproof\", \"name\": \"reproof\", \"version\": {}}}\n    ],\n    \"component\": {{\n      \"type\": \"application\",\n      \"name\": {},\n      \"hashes\": [{{\"alg\": \"SHA-256\", \"content\": {}}}],\n      \"properties\": [{}]\n    }}\n  }},\n  \"components\": [\n{}\n  ]\n}}\n",
+        json_escape(version),
+        json_escape(app_name),
+        json_escape(&r.sha256),
+        props_json.join(","),
+        components.join(",\n"),
+    )
+}
+
 pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
     let mut s = String::new();
     s.push_str(&format!("file:     {path}\n"));
@@ -60,6 +138,11 @@ pub fn render_inspect_table(path: &str, r: &BinaryReport) -> String {
     }
     if let Some(comp) = &r.compiler {
         s.push_str(&format!("compiler: {comp}\n"));
+    }
+    if let Some(dp) = &r.dwarf_producer {
+        if r.compiler.as_deref() != Some(dp.as_str()) {
+            s.push_str(&format!("dwarf:    {dp}\n"));
+        }
     }
     if !r.go_deps.is_empty() {
         s.push_str(&format!("go-deps:  {} module(s)\n", r.go_deps.len()));

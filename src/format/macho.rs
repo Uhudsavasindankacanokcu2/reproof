@@ -217,6 +217,11 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
     let mut uuid: Option<String> = None;
     let mut min_os: Option<String> = None;
 
+    let mut dbg_info: &[u8] = &[];
+    let mut dbg_abbrev: &[u8] = &[];
+    let mut dbg_str: &[u8] = &[];
+    let mut dbg_line_str: &[u8] = &[];
+
     let mut off = hdr_size;
     for _ in 0..ncmds.min(1024) {
         let Some(cmd) = read_u32(data, off, le) else {
@@ -250,6 +255,15 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
                         let fileoff = read_u32(data, soff + 48, le).unwrap_or(0) as u64;
                         if size > 0 && segname != "__PAGEZERO" && fileoff > 0 {
                             let body = section_slice(data, fileoff, size);
+                            if segname == "__DWARF" {
+                                match sectname.as_str() {
+                                    "__debug_info" => dbg_info = body,
+                                    "__debug_abbrev" => dbg_abbrev = body,
+                                    "__debug_str" => dbg_str = body,
+                                    "__debug_line_str" => dbg_line_str = body,
+                                    _ => {}
+                                }
+                            }
                             sections.push(SectionInfo {
                                 name: format!("{segname}.{sectname}"),
                                 size,
@@ -418,6 +432,11 @@ fn parse_thin(data: &[u8]) -> Result<BinaryReport, String> {
         symbol_versions: BTreeSet::new(),
         max_glibc: None,
         compiler: None,
+        dwarf_producer: if !dbg_info.is_empty() && !dbg_abbrev.is_empty() {
+            super::dwarf::extract_producer(dbg_info, dbg_abbrev, dbg_str, dbg_line_str, le)
+        } else {
+            None
+        },
         go_deps: std::collections::BTreeMap::new(),
         init_array_count: 0,
         preinit_array_count: 0,

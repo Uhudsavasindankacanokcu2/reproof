@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0 - 2026-12-26
+
+- Added bounded pure-Rust DWARF v2–v5 Compilation Unit `DW_AT_producer` extractor (`src/format/dwarf.rs`) for ELF `.debug_info` and Mach-O `__DWARF.__debug_info` sections (`DW_FORM_string`, `DW_FORM_strp`, `DW_FORM_line_strp`).
+- Added `reproof sbom [--out path] [--slice arch] <binary>` emitting CycloneDX 1.5 JSON SBOMs directly from compiled binaries (SHA-256, hardening properties, embedded `pkg:golang/...` PURLs, and dynamic libraries/dylibs/DLLs).
+
 ## 1.4.0 - 2026-12-26
 
 - Added `reproof repro [--format table|json] <build-a> <build-b>` to check bit-for-bit reproducibility and pinpoint diverging `.note.gnu.build-id`, Mach-O `LC_UUID`, PE COFF `TimeDateStamp`, PDB path, compiler version, signature, and section SHA-256 digests.
