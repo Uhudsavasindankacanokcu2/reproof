@@ -26,7 +26,7 @@ Before shipping a release binary or bumping a prebuilt dependency, `reproof` com
 - **Mach-O 32 / 64 + Universal Fat:** segments/sections, dylibs, `LC_RPATH`, `LC_UUID`, `LC_BUILD_VERSION`, imports from both `LC_SYMTAB` and `LC_DYLD_CHAINED_FIXUPS` (for stripped arm64 binaries), `CodeDirectory` `signing_id` / `team_id` / `CS_RUNTIME` / `CS_ADHOC`, embedded entitlements, and cross-slice Fat hardening asymmetry (`--slice <arch>`).
 - **PE32 / PE32+:** sections, imports, delay-load imports, exports, COFF `TimeDateStamp` (`pe_timestamp`), CodeView `RSDS` PDB path, trailing overlay size, packer signatures (`UPX`, `VMProtect`, `Themida`, `ASPack`, `Petite`, `MPRESS`), bounded DER/ASN.1 Authenticode signer CN (`pe_signer`), ASLR, HighEntropyVA, NX/DEP, CFG, and RWX sections.
 - **Toolchain, DWARF & Go BuildInfo:** extracts `\xff Go buildinf:` (Go 1.18+ inline format), `rustc` version markers, and DWARF v2–v5 `.debug_info` / `__DWARF.__debug_info` `DW_AT_producer` strings directly from compiled binaries to flag `toolchain/compiler-downgraded`, `deps/go-module-added`, and `deps/go-module-changed`.
-- **Binary CycloneDX 1.5 SBOM (`reproof sbom`):** emits CycloneDX 1.5 JSON directly from a compiled ELF, Mach-O/Fat, or PE executable with SHA-256 hash, hardening properties, embedded `pkg:golang/...` PURLs, and linked shared libraries/dylibs/DLLs.
+- **Binary CycloneDX 1.5 or SPDX 2.3 SBOM (`reproof sbom`):** emits CycloneDX 1.5 JSON directly from a compiled ELF, Mach-O/Fat, or PE executable with SHA-256 hash, hardening properties, embedded `pkg:golang/...` PURLs, and linked shared libraries/dylibs/DLLs. Use `--format spdx` for SPDX 2.3 JSON.
 
 <p align="center">
   <img src="assets/console.svg" alt="reproof hardening matrix and live section entropy chart" width="880">
@@ -61,6 +61,7 @@ reproof repro --format json ./build-a/app ./build-b/app
 
 # Generate a CycloneDX 1.5 binary SBOM directly from a compiled executable
 reproof sbom --out app.cdx.json ./app
+reproof sbom --format spdx --out app.spdx.json ./app
 
 # Save a baseline lockfile and verify future builds against .reproof.toml
 reproof baseline --out app.baseline.json ./app-v1
